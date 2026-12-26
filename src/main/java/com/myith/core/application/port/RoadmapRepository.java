@@ -11,7 +11,8 @@ public interface RoadmapRepository {
     Optional<Roadmap> findById(Long id);
     List<Roadmap> findActiveByUserIdAndJobCode(Long userId, String jobCode);
     List<Roadmap> findActiveByUserId(Long userId);
-    List<Roadmap> findStuckAnalyzing(Instant cutoff);
+    List<Long> findStuckAnalyzingIds(Instant cutoff);
+    Optional<Roadmap> findByIdForUpdate(Long id);
     List<Roadmap> findByUserId(Long userId);
     void softDeleteByUserId(Long userId);
 }

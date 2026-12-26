@@ -132,6 +132,13 @@ public class RoadmapCreateService {
      */
     public void assembleAndSnapshot(Roadmap roadmap, JobProfileData profile,
                                     List<AnswerDto> answers) {
+        assembleAndSnapshot(roadmap, profile, answers,
+                userCompetencyReadRepository.findByRoadmapId(roadmap.getId()));
+    }
+
+    // 비동기 조립에서는 대기 여부를 결정할 때 이미 읽은 역량을 그대로 사용한다.
+    void assembleAndSnapshot(Roadmap roadmap, JobProfileData profile, List<AnswerDto> answers,
+                             Map<String, CompetencyEntry> aiAssessment) {
         ProfileDataParser parser = new ProfileDataParser(objectMapper);
         ProfileData profileData = parser.parse(
                 profile.skills(), profile.levels(), profile.prerequisites(),
@@ -143,8 +150,7 @@ public class RoadmapCreateService {
             selfAssessment.put(a.skillCode(), a.mastery());
         }
 
-        // user_competency 조회 (비어있으면 null 전달 -> 자가진단만 사용)
-        Map<String, CompetencyEntry> aiAssessment = userCompetencyReadRepository.findByRoadmapId(roadmap.getId());
+        // 비어 있으면 자가진단만 사용한다.
         Map<String, CompetencyEntry> aiParam = aiAssessment.isEmpty() ? null : aiAssessment;
 
         List<Quest> quests = RoadmapAssembler.assemble(

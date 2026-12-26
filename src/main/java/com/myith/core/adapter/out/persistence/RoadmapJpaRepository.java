@@ -1,6 +1,8 @@
 package com.myith.core.adapter.out.persistence;
 
+import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
@@ -15,8 +17,16 @@ public interface RoadmapJpaRepository extends JpaRepository<RoadmapJpaEntity, Lo
 
     List<RoadmapJpaEntity> findByUserIdAndStatusAndDeletedAtIsNull(Long userId, String status);
 
-    @Query("SELECT r FROM RoadmapJpaEntity r WHERE r.generationState = :state AND r.updatedAt < :cutoff AND r.deletedAt IS NULL")
-    List<RoadmapJpaEntity> findByGenerationStateAndUpdatedAtBefore(@Param("state") String state, @Param("cutoff") Instant cutoff);
+    @Query("""
+            SELECT r.id FROM RoadmapJpaEntity r
+            WHERE r.generationState = 'ANALYZING' AND r.updatedAt < :cutoff AND r.deletedAt IS NULL
+            ORDER BY r.updatedAt, r.id
+            """)
+    List<Long> findStuckAnalyzingIds(@Param("cutoff") Instant cutoff);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT r FROM RoadmapJpaEntity r WHERE r.id = :id AND r.deletedAt IS NULL")
+    Optional<RoadmapJpaEntity> findByIdForUpdate(@Param("id") Long id);
 
     List<RoadmapJpaEntity> findByUserIdAndDeletedAtIsNull(Long userId);
 
