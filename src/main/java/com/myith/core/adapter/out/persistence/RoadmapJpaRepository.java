@@ -21,6 +21,6 @@ public interface RoadmapJpaRepository extends JpaRepository<RoadmapJpaEntity, Lo
     List<RoadmapJpaEntity> findByUserIdAndDeletedAtIsNull(Long userId);
 
     @Modifying
-    @Query("UPDATE RoadmapJpaEntity r SET r.deletedAt = CURRENT_TIMESTAMP WHERE r.userId = :userId AND r.deletedAt IS NULL")
+    @Query("UPDATE RoadmapJpaEntity r SET r.deletedAt = CAST(CURRENT_TIMESTAMP AS Instant) WHERE r.userId = :userId AND r.deletedAt IS NULL")
     void softDeleteByUserId(@Param("userId") Long userId);
 }

@@ -15,7 +15,7 @@ public interface QuestJpaRepository extends JpaRepository<QuestJpaEntity, Long> 
     Optional<QuestJpaEntity> findByIdAndDeletedAtIsNull(Long id);
 
     @Modifying
-    @Query("UPDATE QuestJpaEntity q SET q.deletedAt = CURRENT_TIMESTAMP WHERE q.roadmapId IN :roadmapIds AND q.deletedAt IS NULL")
+    @Query("UPDATE QuestJpaEntity q SET q.deletedAt = CAST(CURRENT_TIMESTAMP AS Instant) WHERE q.roadmapId IN :roadmapIds AND q.deletedAt IS NULL")
     void softDeleteByRoadmapIds(@Param("roadmapIds") List<Long> roadmapIds);
 
     long countByRoadmapIdAndStatusAndDeletedAtIsNull(Long roadmapId, String status);

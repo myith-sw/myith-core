@@ -18,10 +18,10 @@ public interface CharacterJpaRepository extends JpaRepository<CharacterJpaEntity
     List<String> findDistinctSpeciesByUserId(@Param("userId") Long userId);
 
     @Modifying
-    @Query("UPDATE CharacterJpaEntity c SET c.deletedAt = CURRENT_TIMESTAMP WHERE c.userId = :userId AND c.deletedAt IS NULL")
+    @Query("UPDATE CharacterJpaEntity c SET c.deletedAt = CAST(CURRENT_TIMESTAMP AS Instant) WHERE c.userId = :userId AND c.deletedAt IS NULL")
     void softDeleteByUserId(@Param("userId") Long userId);
 
     @Modifying
-    @Query("UPDATE CharacterJpaEntity c SET c.deletedAt = CURRENT_TIMESTAMP WHERE c.id = :id AND c.deletedAt IS NULL")
+    @Query("UPDATE CharacterJpaEntity c SET c.deletedAt = CAST(CURRENT_TIMESTAMP AS Instant) WHERE c.id = :id AND c.deletedAt IS NULL")
     void softDeleteById(@Param("id") Long id);
 }
