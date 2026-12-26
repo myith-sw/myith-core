@@ -2,6 +2,67 @@
 
 자가진단 답변과 Worker의 역량 분석 결과로 학습 로드맵을 만드는 Spring Boot API 서버입니다. Core가 퀘스트를 구성하고 대시보드에 보여 줄 완료율을 계산합니다.
 
+[공통 보안 점검](#공통-보안-점검) · [파일 업로드](#파일을-첨부할-때) · [이벤트와 복구](#이번-브랜치에서-달라진-점) · [조회 개선](#화면에서-반복되던-조회-줄이기) · [검증 방법](#직접-검증하기) · [병합 전 확인](#병합-전-확인과-되돌리기)
+
+## 요청을 보낸 사용자와 결과를 보는 사용자가 같은지 확인하기
+
+**예를 들어 A가 로드맵을 만들었다면 진행률과 자기소개서 보완 결과도 A만 볼 수 있어야 합니다.** 로그인한 사람을 확인한 다음 대상 로드맵을 실제로 소유하는지 확인합니다. 서버 메모리에 결과가 이미 있어도 이 순서를 지킵니다.
+
+```mermaid
+flowchart TD
+    A["로드맵 화면"] --> B["로그인 토큰 검증"]
+    B --> C{"어떤 기능인가요?"}
+    C -->|"파일 첨부"| D["계정별 경로와 임시 업로드 주소 발급"]
+    D --> E["브라우저에서 S3로 직접 전송"]
+    E --> F["로드맵 생성 시 파일 경로 재검사"]
+    C -->|"첨부 없이 생성"| F
+    F --> G[("로드맵과 보낼 이벤트 저장")]
+    G --> H["RabbitMQ를 통해 Worker에 분석 요청"]
+    H --> I["분석 결과를 받아 중복 여부 확인"]
+    I --> J["로드맵 조립 후 저장 확정"]
+    C -->|"진행률 구독"| K["로드맵 주인 확인 후 실시간 연결"]
+    J --> K
+    C -->|"보완 결과 조회"| L["요청과 퀘스트, 로드맵 소유자 확인"]
+    L --> M["캐시 조회 후 결과 식별자 대조"]
+    M --> N["처리 중, 완료, 실패 상태 반환"]
+```
+
+### 공통 보안 점검
+
+| 점검할 질문 | 적용한 기준 | 확인할 코드 |
+| --- | --- | --- |
+| 누가 접근하나요? | 진행률 구독 직전에 로드맵 소유권을 확인합니다. 보완 결과는 보낸 요청의 기록과 삭제되지 않은 퀘스트, 로드맵, 로그인 계정이 연결될 때만 조회합니다. 기존 인증, 데모, 상태 확인, 문서 공개 경로는 유지합니다. | [접근 규칙](src/main/java/com/myith/core/config/SecurityConfig.java), [실시간 연결](src/main/java/com/myith/core/adapter/in/web/SseController.java), [소유자 조회](src/main/java/com/myith/core/adapter/out/persistence/OutboxJpaRepository.java) |
+| 어떤 입력까지 받나요? | API 요청 본문과 메시지 본문은 각각 1 MiB까지 받습니다. 자가진단 답변은 200개, 경험 카드는 3개, 각 경험 본문은 20,000자, 주소는 2,048자까지 처리합니다. | [본문 제한](src/main/java/com/myith/core/common/JsonBodyLimit.java), [로드맵 입력](src/main/java/com/myith/core/adapter/in/web/RoadmapController.java), [이벤트 수신](src/main/java/com/myith/core/adapter/in/messaging/WorkerEventConsumer.java) |
+| 비밀과 기록은 어떻게 관리하나요? | 공용 기본 서명 키를 제거했습니다. 인증 오류나 메시지 전송 실패를 기록할 때 외부 응답과 예외 원문을 제외합니다. 요청 추적 번호는 영문, 숫자, 밑줄과 하이픈만 1~64자 허용합니다. 그 외에는 서버에서 새 번호를 발급합니다. | [토큰](src/main/java/com/myith/core/application/auth/JwtProvider.java), [요청 추적](src/main/java/com/myith/core/common/TraceIdFilter.java), [이벤트 발행](src/main/java/com/myith/core/scheduler/OutboxRelayScheduler.java) |
+| 오류와 응답은 어떻게 처리하나요? | 잘못된 JSON은 400, 초과 본문은 413, 입력 항목 검증 실패는 422로 구분합니다. 브라우저 출처는 전체 주소로 등록하고 이전 페이지 주소 전달을 제한합니다. 만료된 결과는 조회 시 즉시 제외하고 조회되지 않은 결과도 1분 간격으로 정리합니다. | [오류 응답](src/main/java/com/myith/core/common/GlobalExceptionHandler.java), [출처 설정](src/main/java/com/myith/core/config/CorsConfig.java), [캐시 정리](src/main/java/com/myith/core/adapter/out/cache/InMemoryAiEnhancementResultStore.java) |
+| 어디까지 자동 검증했나요? | 테스트 계정 간 분리, 서명 요청, 처리 크기, 결과 재조회와 동시 처리를 검사했습니다. 실제 소셜 로그인, S3 전송, RabbitMQ, 브라우저 실시간 연결은 별도 확인이 필요합니다. | [API 테스트](src/test/java/com/myith/core/config/ApiBoundaryTest.java), [파일 테스트](src/test/java/com/myith/core/application/upload/PortfolioKeyTest.java), [결과 조회 테스트](src/test/java/com/myith/core/adapter/in/web/AiEnhancementControllerTest.java) |
+
+#### 토큰과 브라우저 설정
+
+- 서버 시작 전에 `JWT_SECRET`에 UTF-8 기준 32바이트 이상의 무작위 서명 키를 주입하세요. 키를 바꾸면 기존 토큰은 사용할 수 없습니다. 테스트에서는 별도의 테스트 설정을 사용합니다.
+- API에 사용하는 접근 토큰과 재발급용 토큰은 용도를 구분하고 서명, 만료, 사용자 번호를 검사합니다. 같은 초에도 서로 다른 토큰을 발급합니다. 재발급 API는 기존처럼 새 접근 토큰만 반환합니다. 재발급용 토큰을 한 번 쓰고 폐기하는 기능은 포함하지 않습니다.
+- `CORS_ALLOWED_ORIGINS`에 브라우저의 출처를 쉼표로 구분해 지정하세요. 프리뷰 주소도 정확한 주소를 등록합니다. 별표가 있는 설정은 시작할 때 거부합니다. 브라우저 출처 확인은 로그인이나 소유권 확인을 대신하지 않습니다.
+- Gradle 8.13 래퍼 JAR을 [공식 체크섬](https://gradle.org/release-checksums/)과 대조하고 [배포 파일 검증값](gradle/wrapper/gradle-wrapper.properties)을 고정했습니다. 로컬 비밀 파일의 실수 방지를 위해 `.gitignore`를 보완했습니다. 이미 추적되는 파일에는 적용되지 않습니다.
+
+### 파일을 첨부할 때
+
+1. 로그인 후 `POST /api/uploads/presign`에 파일명, 파일 형식, 선택 사항인 크기를 보냅니다. 예를 들어 `{"fileName":"경험 정리.pdf","contentType":"application/pdf","sizeBytes":2048}`입니다. Core가 유효 시간이 정해진 업로드 주소와 파일 경로를 발급합니다.
+2. 브라우저는 발급된 주소에 파일을 직접 전송합니다. 요청한 파일 형식과 동일한 `Content-Type`을 사용하세요. 크기를 제공하면 1바이트부터 기본 10 MiB까지만 허용하고 해당 길이도 서명합니다. 주소 자체가 일시적인 쓰기 권한을 담고 있으므로 로그나 이슈에 붙이지 마세요.
+3. `POST /api/roadmaps`의 `experiences[].fileKey`에는 발급받은 경로를 그대로 보냅니다. 기존 최상위 `fileKey` 입력도 유지합니다. 다른 계정의 경로나 예전 형식은 400 `UNSUPPORTED_FILE_TYPE`으로 처리하므로 현재 계정으로 다시 업로드하세요.
+
+[경로 규칙](src/main/java/com/myith/core/application/upload/PortfolioKey.java)은 `uploads/<사용자 번호>/<소문자 UUID v4>/<파일명>`입니다. 파일명은 확장자 포함 150자까지이며 한글, 영문, 숫자, 공백, 밑줄, 괄호, 마침표, 하이픈을 허용합니다. 처음과 끝의 공백, 연속 마침표와 경로 구분자는 허용하지 않습니다. PDF, PNG, JPG, JPEG, ZIP, TAR.GZ를 파일 형식과 대조합니다.
+
+**확인 범위**는 발급할 때의 파일 정보와 [로드맵 생성 시 계정별 경로 검사](src/main/java/com/myith/core/application/roadmap/RoadmapCreateService.java)입니다. 실제 파일의 존재 여부와 내용은 이 검사로 판정할 수 없습니다. 기존 클라이언트가 `sizeBytes`를 생략하면 길이가 서명되지 않습니다. 파일 형식과 크기를 읽는 쪽에서도 확인해야 합니다.
+
+**전환 순서**는 Core를 먼저 적용하고 새 경로의 업로드를 확인한 다음 Worker를 전환하는 것입니다. 사용자 번호가 없는 과거 경로를 계정에 임의로 연결하지 마세요. 변경된 Worker는 이전 경로의 파일을 가져오지 않고 텍스트로 진행합니다. PDF와 이미지 파일만 분석 대상이며 ZIP과 TAR.GZ도 텍스트로 진행합니다. 과거 파일이 필요하다면 새로 올린 뒤 분석을 요청하세요.
+
+### 진행률과 보완 결과를 확인할 때
+
+- 진행률은 서버가 화면에 새 값을 보내는 SSE 방식입니다. `GET /api/roadmaps/rmp_42/progress`에서 해당 로드맵이 없으면 404, 다른 사용자의 로드맵이면 403입니다. 이전 연결이 늦게 끝나도 새 연결을 지우지 않습니다.
+- 보완 요청은 `202` 응답에서 받은 `aie_<UUID>`로 `GET /api/ai-enhancements/{requestId}`를 조회합니다. 보낸 이벤트 기록이 없거나 소유자가 다르거나 관련 데이터가 삭제되면 404입니다. 요청 기록을 삭제하는 보존 정책을 도입할 때는 결과 조회 가능 시간도 함께 검토하세요.
+- [보완 요청](src/main/java/com/myith/core/application/quest/QuestDetailService.java)의 메시지 본문은 접두사 없는 UUID 문자열 `requestId`와 숫자 `userId`, `questId`, `roadmapId`를 사용합니다. [결과 응답](src/main/java/com/myith/core/adapter/in/web/AiEnhancementController.java)에서 식별자가 서로 다르면 본문을 반환하지 않고 `FAILED`와 `INTERNAL_ERROR`를 전달합니다. 일부 식별자가 없던 과거 응답도 DB에서 요청 소유권을 먼저 확인합니다.
+- HTTP와 브로커의 본문 한도는 각각 1,048,576바이트입니다. 글자 수와 실제 전송 바이트 수가 다르므로 보낼 이벤트도 UTF-8 직렬화 후 검사합니다. 이미 저장된 초과 건은 발행 단계에서 실패로 표시하고, 수신한 초과 건은 처리 이력을 남기기 전에 건너뜁니다. 한도를 넘은 이전 메시지는 원문을 로그에 남기지 말고 입력 크기를 줄여 다시 요청하세요.
+
 ## 이번 브랜치에서 달라진 점
 
 `test/worker-event-consistency`는 `main`의 `dcb341a`에서 시작했습니다. 리뷰할 때는 **같은 로드맵을 두 번 만드는 상황**과 **저장 도중 실패한 경우**를 먼저 확인해 주세요.
@@ -49,6 +110,26 @@
 
 ## 직접 검증하기
 
+### 보안 동작만 먼저 확인하기
+
+Java 21에서 아래 테스트를 실행합니다. 외부 서비스 계정 없이 로컬 테스트 대역과 테스트용 데이터로 확인할 수 있습니다.
+
+```bash
+./gradlew test --tests '*ApiBoundaryTest' --tests '*PortfolioKeyTest' \
+  --tests '*AiEnhancementControllerTest' --tests '*InMemoryAiEnhancementResultStoreTest' \
+  --tests '*WorkerEventConsumerTest' --tests '*OutboxSizeTest' --rerun-tasks
+```
+
+| 테스트 조건 | 기대하는 결과 |
+| --- | --- |
+| 본인과 다른 계정으로 같은 로드맵의 진행률 구독 | 소유자의 연결만 등록합니다. |
+| 결과가 캐시에 있지만 소유권 조회 결과가 없음 | 404로 응답하고 캐시의 내용을 돌려주지 않습니다. |
+| 등록한 계정의 새 파일 경로와 과거 경로 비교 | 새 경로만 허용합니다. 파일 형식과 선택한 길이가 업로드 서명에 포함되는지 확인합니다. |
+| 잘못된 JSON과 1 MiB를 넘는 요청 | 각각 400과 413을 반환하고 오류에 입력값을 싣지 않습니다. |
+| 한글을 포함해 UTF-8 바이트 한도를 넘는 이벤트 | 전송 대상 기록을 새로 저장하지 않습니다. |
+
+### 전체 테스트와 동시 처리 확인
+
 Java 21에서 다음 명령을 실행합니다. Gradle 8.13 래퍼 파일과 실행 스크립트를 복구했습니다. 기본 테스트에는 H2의 PostgreSQL 호환 모드가 사용됩니다. 외부 브로커나 운영 데이터가 필요 없습니다.
 
 ```bash
@@ -64,7 +145,7 @@ MYITH_TEST_PG_PORT=55478 ./gradlew test --rerun-tasks
 
 | 확인 항목 | 관찰한 결과 |
 |---|---|
-| Java 21 전체 테스트 | H2 2.3.232와 PostgreSQL 17.5에서 각각 66건 통과, 건너뛴 테스트 0건 |
+| Java 21 전체 테스트 | H2 2.3.232와 PostgreSQL 17.5에서 각각 80건 통과, 건너뛴 테스트 0건 |
 | 같은 이벤트 2건, 새 이벤트 1건, 복구 1건 동시 시작 | 서로 다른 이벤트 ID 2개가 기록되고 퀘스트 저장은 1회입니다. 완료 알림도 1회입니다. |
 | 스냅샷 저장 실패 | 실패한 로드맵의 퀘스트 쓰기와 이벤트 선점이 취소되고 다음 후보는 정상 완료됩니다. |
 | 재시도와 만료 기준 | 같은 기준 시각으로 두 번 복구해도 재시도 횟수는 한 번 증가합니다. |
@@ -74,7 +155,7 @@ MYITH_TEST_PG_PORT=55478 ./gradlew test --rerun-tasks
 
 ## 병합 전 확인과 되돌리기
 
-- HTTP 경로, Worker 메시지 형식, 테이블 스키마를 유지합니다. Worker 소유 테이블에는 쓰지 않습니다. 사용자 요청이나 분석 데이터는 추가로 수집하지 않습니다.
+- HTTP 경로와 테이블 스키마는 유지합니다. 파일 경로와 조회 권한 변경, 사용자 번호가 추가되는 보완 응답은 Core와 Worker의 적용 순서를 함께 확인하세요. Worker 소유 테이블에는 쓰지 않습니다. 사용자 요청이나 분석 데이터는 추가로 수집하지 않습니다.
 - DB 상태와 실시간 알림은 분리됩니다. 커밋 직후 서버가 종료되면 알림이 유실될 수 있습니다. SSE 연결과 AI 보완 결과 캐시가 서버 메모리에 있어 여러 인스턴스 사이의 알림 전달과 재시작 후 결과 보존은 별도 검증이 필요합니다.
 - 실제 RabbitMQ 전달, 여러 서버에 연결된 브라우저, 운영 처리량은 측정하지 않았습니다. 테스트 결과는 처리 횟수와 저장 일관성을 보여줍니다.
 - 검토 단계에서는 `main`으로 돌아가면 됩니다. 배포 후 복구할 경우 소비와 스케줄러를 잠시 멈추고 진행 중 트랜잭션을 마친 뒤 이전 버전으로 교체합니다. 처리 기록을 삭제할 필요가 없습니다. PR은 테스트만 수행하고 `main`에 병합하면 기존 배포 워크플로가 실행될 수 있습니다.
