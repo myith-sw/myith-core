@@ -4,7 +4,7 @@ import java.util.*;
 import java.util.stream.Collectors;
 
 /**
- * 퀘스트 LOCKED/OPEN 상태를 레벨 해금 + 선행관계로 재계산한다.
+ * 퀘스트 LOCKED/OPEN 상태를 레벨 해금 여부로 재계산한다.
  * 순수 함수. 프레임워크 의존 없음.
  */
 public class QuestUnlockPolicy {
@@ -14,7 +14,7 @@ public class QuestUnlockPolicy {
      * 레벨 해금 규칙: 이전 레벨의 퀘스트를 전부 완료(DONE + ALREADY_KNOWN)해야 다음 레벨이 열린다.
      *
      * @param quests        전체 퀘스트 목록
-     * @param prerequisites 선행관계 (from → to: from이 완료되어야 to가 열림)
+     * @param prerequisites 레벨 배치에 이미 반영된 선행관계. 기존 호출부와 호환을 위해 유지
      * @return 상태 변경이 필요한 퀘스트 목록
      */
     public static List<StatusChange> recompute(

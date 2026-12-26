@@ -71,8 +71,8 @@ class SnapshotCalculatorTest {
     }
 
     @Test
-    @DisplayName("전부 ALREADY_KNOWN → 완료율 100%, 분모 0 예외 없음")
-    void allAlreadyKnown_returns100() {
+    @DisplayName("전부 ALREADY_KNOWN → 완료율 0%, 분모 0 예외 없음")
+    void allAlreadyKnown_returnsZero() {
         idSeq = 1;
         var quests = List.of(
                 quest("a", QuestStatus.ALREADY_KNOWN),
@@ -82,13 +82,13 @@ class SnapshotCalculatorTest {
 
         var result = calculator.calculate(quests, "시작");
 
-        assertEquals(0, result.completionRate().compareTo(BigDecimal.valueOf(100)),
-                "분모 0 → 100%");
+        assertEquals(0, result.completionRate().compareTo(BigDecimal.ZERO),
+                "분모 0 → 0%");
     }
 
     @Test
-    @DisplayName("축에 ALREADY_KNOWN만 있음 → 그 축 100%")
-    void axisAllAlreadyKnown_returns100() {
+    @DisplayName("축에 ALREADY_KNOWN만 있음 → 그 축 0%")
+    void axisAllAlreadyKnown_returnsZero() {
         idSeq = 1;
         var quests = List.of(
                 quest("axisA", QuestStatus.ALREADY_KNOWN),
@@ -99,11 +99,11 @@ class SnapshotCalculatorTest {
 
         var result = calculator.calculate(quests, "시작");
 
-        // axisA: 전부 AK → 100%
+        // axisA: 전부 AK → 0%
         var axisARadar = result.radar().stream()
                 .filter(r -> "axisA".equals(r.axisCode())).findFirst().orElseThrow();
-        assertEquals(0, axisARadar.percent().compareTo(BigDecimal.valueOf(100)),
-                "axisA 전부 ALREADY_KNOWN → 100%");
+        assertEquals(0, axisARadar.percent().compareTo(BigDecimal.ZERO),
+                "axisA 전부 ALREADY_KNOWN → 0%");
 
         // axisB: DONE 1 / (전체2 − AK0) = 50%
         var axisBRadar = result.radar().stream()

@@ -107,8 +107,8 @@ class QuestUnlockPolicyTest {
     }
 
     @Test
-    @DisplayName("선행관계 미충족이면 레벨이 열려도 LOCKED")
-    void prerequisiteNotMetKeepsLocked() {
+    @DisplayName("이전 레벨을 마치면 같은 레벨의 선행관계와 무관하게 함께 열린다")
+    void sameLevelPrerequisiteDoesNotBlockUnlock() {
         idSeq = 1;
         Quest q1 = skillQuest(1, "java", QuestStatus.DONE);
         Quest q2 = skillQuest(1, "spring", QuestStatus.DONE);
@@ -124,7 +124,7 @@ class QuestUnlockPolicyTest {
 
         Map<Long, QuestStatus> map = toMap(changes);
         assertEquals(QuestStatus.OPEN, map.get(q3.getId()));
-        assertFalse(map.containsKey(q4.getId()));  // jpa 미완료 → security LOCKED
+        assertEquals(QuestStatus.OPEN, map.get(q4.getId()));
     }
 
     @Test
