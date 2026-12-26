@@ -35,7 +35,7 @@ flowchart TD
 | 어떤 입력까지 받나요? | API 요청 본문과 메시지 본문은 각각 1 MiB까지 받습니다. 자가진단 답변은 200개, 경험 카드는 3개, 각 경험 본문은 20,000자, 주소는 2,048자까지 처리합니다. | [본문 제한](src/main/java/com/myith/core/common/JsonBodyLimit.java), [로드맵 입력](src/main/java/com/myith/core/adapter/in/web/RoadmapController.java), [이벤트 수신](src/main/java/com/myith/core/adapter/in/messaging/WorkerEventConsumer.java) |
 | 비밀과 기록은 어떻게 관리하나요? | 공용 기본 서명 키를 제거했습니다. 인증 오류나 메시지 전송 실패를 기록할 때 외부 응답과 예외 원문을 제외합니다. 요청 추적 번호는 영문, 숫자, 밑줄과 하이픈만 1~64자 허용합니다. 그 외에는 서버에서 새 번호를 발급합니다. | [토큰](src/main/java/com/myith/core/application/auth/JwtProvider.java), [요청 추적](src/main/java/com/myith/core/common/TraceIdFilter.java), [이벤트 발행](src/main/java/com/myith/core/scheduler/OutboxRelayScheduler.java) |
 | 오류와 응답은 어떻게 처리하나요? | 잘못된 JSON은 400, 초과 본문은 413, 입력 항목 검증 실패는 422로 구분합니다. 브라우저 출처는 전체 주소로 등록하고 이전 페이지 주소 전달을 제한합니다. 만료된 결과는 조회 시 즉시 제외하고 조회되지 않은 결과도 1분 간격으로 정리합니다. | [오류 응답](src/main/java/com/myith/core/common/GlobalExceptionHandler.java), [출처 설정](src/main/java/com/myith/core/config/CorsConfig.java), [캐시 정리](src/main/java/com/myith/core/adapter/out/cache/InMemoryAiEnhancementResultStore.java) |
-| 어디까지 자동 검증했나요? | 테스트 계정 간 분리, 서명 요청, 처리 크기, 결과 재조회와 동시 처리를 검사했습니다. 실제 소셜 로그인, S3 전송, RabbitMQ, 브라우저 실시간 연결은 별도 확인이 필요합니다. | [API 테스트](src/test/java/com/myith/core/config/ApiBoundaryTest.java), [파일 테스트](src/test/java/com/myith/core/application/upload/PortfolioKeyTest.java), [결과 조회 테스트](src/test/java/com/myith/core/adapter/in/web/AiEnhancementControllerTest.java) |
+| 어디까지 자동 검증했나요? | 테스트 계정 간 분리, 서명 요청, 처리 크기, 결과 재조회와 동시 처리를 검사했습니다. 임시 RabbitMQ로 Worker와 메시지를 주고받았습니다. 실제 소셜 로그인, S3 전송과 브라우저 실시간 연결은 별도 확인이 필요합니다. | [API 테스트](src/test/java/com/myith/core/config/ApiBoundaryTest.java), [파일 테스트](src/test/java/com/myith/core/application/upload/PortfolioKeyTest.java), [결과 조회 테스트](src/test/java/com/myith/core/adapter/in/web/AiEnhancementControllerTest.java) |
 
 #### 토큰과 브라우저 설정
 
@@ -153,9 +153,23 @@ MYITH_TEST_PG_PORT=55478 ./gradlew test --rerun-tasks
 
 [트랜잭션 테스트](src/test/java/com/myith/core/application/roadmap/WorkerEventTransactionTest.java)는 실제 JPA 조회, 잠금, 로드맵 조립과 상태 저장을 실행합니다. 외부 역량 조회와 알림은 테스트 대역으로 대체하고 퀘스트 저장은 같은 DB의 검증용 테이블에 기록합니다. [메시지 테스트](src/test/java/com/myith/core/adapter/in/messaging/WorkerEventConsumerTest.java)는 잘못된 UUID, 숫자 범위, 중복 JSON 필드, 진행률 경로를 확인합니다. JPA 초기화 과정에서 발견한 소프트 삭제 쿼리 5곳의 시각 타입도 `Instant`로 맞췄습니다.
 
+### Worker와 메시지 왕복 확인하기
+
+두 저장소가 같은 상위 폴더에 있다고 가정합니다. Core는 이 브랜치, [Worker](https://github.com/myith-sw/myith-worker/tree/test/competency-evidence)는 `test/competency-evidence`를 사용하세요. JDK 21로 위의 전체 테스트를 먼저 실행해 Gradle 의존성을 준비하고, Worker README에 따라 가상환경을 만듭니다. Docker에는 `rabbitmq:3-management-alpine` 이미지가 있어야 합니다.
+
+```sh
+# myith-core 폴더에서 시작
+cd ../myith-worker
+.venv/bin/python -m scripts.check_delivery --core ../myith-core
+```
+
+[검사 코드](src/test/java/com/myith/core/adapter/in/messaging/WorkerDeliveryCheck.java)는 Core 발행기에서 가상 요청 두 건을 보내고 Python Worker가 처리한 결과를 Core 수신기로 받습니다. 임시 브로커는 로컬에만 열리고 실행 후 종료됩니다. 로그의 **ids=matched**는 진행률 25 → 60 → 90 → 100, 역량 결과 한 건, 모델 미연결 시 보완 실패 한 건이 도착했고 요청 번호와 사용자, 퀘스트 및 로드맵 번호가 일치한다는 뜻입니다.
+
+이 검사는 DB 저장소, 도메인 서비스와 브라우저 알림에는 대역을 사용합니다. 실제 DB의 동시 처리 검사는 위 트랜잭션 테스트에서 별도로 실행합니다.
+
 ## 병합 전 확인과 되돌리기
 
 - HTTP 경로와 테이블 스키마는 유지합니다. 파일 경로와 조회 권한 변경, 사용자 번호가 추가되는 보완 응답은 Core와 Worker의 적용 순서를 함께 확인하세요. Worker 소유 테이블에는 쓰지 않습니다. 사용자 요청이나 분석 데이터는 추가로 수집하지 않습니다.
 - DB 상태와 실시간 알림은 분리됩니다. 커밋 직후 서버가 종료되면 알림이 유실될 수 있습니다. SSE 연결과 AI 보완 결과 캐시가 서버 메모리에 있어 여러 인스턴스 사이의 알림 전달과 재시작 후 결과 보존은 별도 검증이 필요합니다.
-- 실제 RabbitMQ 전달, 여러 서버에 연결된 브라우저, 운영 처리량은 측정하지 않았습니다. 테스트 결과는 처리 횟수와 저장 일관성을 보여줍니다.
+- 로컬 RabbitMQ 전달은 확인했습니다. 여러 서버에 연결된 브라우저, 운영 브로커 설정과 실제 처리량은 별도로 확인해야 합니다.
 - 검토 단계에서는 `main`으로 돌아가면 됩니다. 배포 후 복구할 경우 소비와 스케줄러를 잠시 멈추고 진행 중 트랜잭션을 마친 뒤 이전 버전으로 교체합니다. 처리 기록을 삭제할 필요가 없습니다. PR은 테스트만 수행하고 `main`에 병합하면 기존 배포 워크플로가 실행될 수 있습니다.
