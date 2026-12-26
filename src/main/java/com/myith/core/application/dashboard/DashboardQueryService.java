@@ -64,21 +64,22 @@ public class DashboardQueryService {
                 .map(e -> new SkillTreeDto(e.getKey(), e.getValue()))
                 .toList();
 
-        // experienceCards: STAR가 있는 완료 퀘스트
+        // 완료 퀘스트의 STAR와 실제 카드에 필요한 NCS 이름을 각각 한 번에 조회한다.
+        List<Quest> completed = quests.stream().filter(q -> q.getStatus().isCompleted()).toList();
+        Map<Long, StarRecord> records = completed.isEmpty() ? Map.of()
+                : starRecordRepository.findByUserAndQuests(userId, completed.stream().map(Quest::getId).toList())
+                    .stream().collect(Collectors.toMap(StarRecord::getQuestId, record -> record));
+        List<String> codes = completed.stream().filter(q -> records.containsKey(q.getId()))
+                .map(Quest::getNcsUnitCode).filter(Objects::nonNull).distinct().toList();
+        Map<String, String> names = codes.isEmpty() ? Map.of() : ncsReadRepository.findNamesByCodes(codes);
+
         List<ExperienceCardDto> experienceCards = new ArrayList<>();
-        for (Quest q : quests) {
-            if (!q.getStatus().isCompleted()) continue;
-            starRecordRepository.findByQuestId(q.getId()).ifPresent(star -> {
-                    String ncsUnitName = null;
-                    if (q.getNcsUnitCode() != null) {
-                        ncsUnitName = ncsReadRepository.findUnitByCode(q.getNcsUnitCode())
-                                .map(NcsReadRepository.NcsUnitData::name).orElse(null);
-                    }
-                    experienceCards.add(new ExperienceCardDto(
-                            q.getId(), q.getTitle(), q.getAxisCode(), ncsUnitName,
-                            star.getSituation(), star.getTask(), star.getAction(), star.getResult()
-                    ));
-            });
+        for (Quest q : completed) {
+            StarRecord star = records.get(q.getId());
+            if (star == null) continue;
+            String unitName = q.getNcsUnitCode() == null ? null : names.get(q.getNcsUnitCode());
+            experienceCards.add(new ExperienceCardDto(q.getId(), q.getTitle(), q.getAxisCode(), unitName,
+                    star.getSituation(), star.getTask(), star.getAction(), star.getResult()));
         }
 
         return new DashboardDto(snapshot.completionRate(), snapshot.stage(),

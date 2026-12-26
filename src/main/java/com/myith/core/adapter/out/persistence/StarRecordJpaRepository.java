@@ -12,6 +12,8 @@ public interface StarRecordJpaRepository extends JpaRepository<StarRecordJpaEnti
 
     Optional<StarRecordJpaEntity> findByQuestIdAndDeletedAtIsNull(Long questId);
 
+    List<StarRecordJpaEntity> findByUserIdAndQuestIdInAndDeletedAtIsNull(Long userId, List<Long> questIds);
+
     @Query("""
         SELECT s FROM StarRecordJpaEntity s
         WHERE s.userId = :userId AND s.deletedAt IS NULL

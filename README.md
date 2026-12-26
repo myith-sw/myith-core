@@ -34,6 +34,19 @@
 - 두 신호가 모두 없으면 기본 180초 이상 지연된 건을 대상으로 재시도합니다. 세 번째 시도에서 자가진단으로 조립합니다. 기다리는 동안 마지막 변경 시각도 갱신됩니다.
 - 기본값은 [application.yml](src/main/resources/application.yml)의 `policy.analysis.timeout-seconds`, `policy.consistency.max-retries`, `policy.ai-enhancement.result-ttl-minutes`에서 확인할 수 있습니다.
 
+## 화면에서 반복되던 조회 줄이기
+
+한 번에 여러 항목을 표시할 때 각 항목을 순회하며 같은 종류의 조회를 반복하던 부분을 정리했습니다. 아래 횟수는 해당 단계의 저장소 호출을 기준으로 합니다. 실제 운영 응답 시간은 별도 측정이 필요합니다.
+
+| 화면과 작업 | 기존 동작 | 변경 후 |
+|---|---|---|
+| [직무 목록](src/main/java/com/myith/core/application/roadmap/JobQueryService.java) | 직무마다 최신 프로필의 전체 데이터를 조회 | 직무 코드와 최신 버전의 역량 축만 한 번에 가져옵니다. 직무 목록이 비면 조회를 건너뜁니다. |
+| 직무 프로필 생성 요청 | 누락된 직무마다 최근 한 시간의 요청 이력을 확인 | 누락된 직무의 요청 이력을 한 번에 확인합니다. 이미 요청한 직무를 제외하고 기존 순서로 발행합니다. 주간 갱신도 한 번의 조회를 공유합니다. |
+| [대시보드 경험 카드](src/main/java/com/myith/core/application/dashboard/DashboardQueryService.java) | 완료 퀘스트마다 STAR 기록을 읽고 필요한 NCS 이름을 각각 조회 | 본인 소유이며 삭제되지 않은 기록을 한 번에 읽습니다. 실제 카드에 필요한 NCS 코드만 중복을 제거해 한 번 더 읽습니다. 카드가 없으면 해당 조회를 생략합니다. |
+| [스냅샷 재계산](src/main/java/com/myith/core/application/dashboard/SnapshotService.java) | 최고 성장 단계와 버전 필드를 따로 조회 | 한 번 읽은 스냅샷에서 두 값을 함께 사용합니다. |
+
+[조회 테스트](src/test/java/com/myith/core/application/BatchReadTest.java)는 여러 퀘스트의 카드 순서, 누락된 자료 처리, 같은 NCS 코드 중복 제거, 직무 프로필 생성 요청 재발행 방지를 확인합니다. 실제 JPA 쿼리도 테스트용 스키마에서 최신 버전, 사용자, 삭제 여부를 구분하는지 검사합니다.
+
 ## 직접 검증하기
 
 Java 21에서 다음 명령을 실행합니다. Gradle 8.13 래퍼 파일과 실행 스크립트를 복구했습니다. 기본 테스트에는 H2의 PostgreSQL 호환 모드가 사용됩니다. 외부 브로커나 운영 데이터가 필요 없습니다.
@@ -51,7 +64,7 @@ MYITH_TEST_PG_PORT=55478 ./gradlew test --rerun-tasks
 
 | 확인 항목 | 관찰한 결과 |
 |---|---|
-| Java 21 전체 테스트 | H2 2.3.232와 PostgreSQL 17.5에서 각각 61건 통과, 건너뛴 테스트 0건 |
+| Java 21 전체 테스트 | H2 2.3.232와 PostgreSQL 17.5에서 각각 66건 통과, 건너뛴 테스트 0건 |
 | 같은 이벤트 2건, 새 이벤트 1건, 복구 1건 동시 시작 | 서로 다른 이벤트 ID 2개가 기록되고 퀘스트 저장은 1회입니다. 완료 알림도 1회입니다. |
 | 스냅샷 저장 실패 | 실패한 로드맵의 퀘스트 쓰기와 이벤트 선점이 취소되고 다음 후보는 정상 완료됩니다. |
 | 재시도와 만료 기준 | 같은 기준 시각으로 두 번 복구해도 재시도 횟수는 한 번 증가합니다. |

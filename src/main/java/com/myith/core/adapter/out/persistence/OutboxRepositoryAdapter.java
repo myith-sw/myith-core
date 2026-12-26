@@ -5,6 +5,7 @@ import org.springframework.stereotype.Repository;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 
 @Repository
@@ -58,8 +59,8 @@ public class OutboxRepositoryAdapter implements OutboxRepository {
     }
 
     @Override
-    public boolean existsRecentEvent(String aggregateId, String eventType, Instant since) {
-        return jpaRepository.existsByAggregateIdAndEventTypeAndCreatedAtAfter(aggregateId, eventType, since);
+    public Set<String> recentAggregateIds(List<String> ids, String eventType, Instant since) {
+        return ids.isEmpty() ? Set.of() : jpaRepository.recentAggregateIds(ids, eventType, since);
     }
 
     @Override

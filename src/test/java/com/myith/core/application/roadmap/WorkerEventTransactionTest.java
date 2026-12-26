@@ -3,7 +3,11 @@ package com.myith.core.application.roadmap;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.myith.core.adapter.in.messaging.WorkerEventConsumer;
 import com.myith.core.adapter.in.sse.SseRegistry;
+import com.myith.core.adapter.out.persistence.JobProfileJpaRepository;
+import com.myith.core.adapter.out.persistence.NcsUnitJpaRepository;
+import com.myith.core.adapter.out.persistence.OutboxJpaRepository;
 import com.myith.core.adapter.out.persistence.ProcessedEventJpaRepository;
+import com.myith.core.adapter.out.persistence.StarRecordJpaRepository;
 import com.myith.core.adapter.out.persistence.RoadmapRepositoryAdapter;
 import com.myith.core.application.port.AiEnhancementResultStore;
 import com.myith.core.application.port.CharacterRepository;
@@ -97,6 +101,10 @@ class WorkerEventTransactionTest {
     @Autowired RoadmapRepository roadmaps;
     @Autowired ProcessedEventJpaRepository events;
     @Autowired TransactionTemplate tx;
+    @Autowired JobProfileJpaRepository jobQueries;
+    @Autowired OutboxJpaRepository outboxQueries;
+    @Autowired NcsUnitJpaRepository unitQueries;
+    @Autowired StarRecordJpaRepository starQueries;
 
     @MockitoBean SseRegistry sse;
     @MockitoBean JobProfileReadRepository profiles;
@@ -291,6 +299,42 @@ class WorkerEventTransactionTest {
         assertEquals(2, events.count());
         assertEquals(1, writes());
         verify(sse).complete(id);
+    }
+
+    @Test
+    void batchReadsRespectLatestProfileAndExcludeDeletedOrForeignRecords() {
+        // 격리한 스키마에 조회 투영에 필요한 테스트 열만 둔다.
+        db.execute("CREATE TABLE job_profile(job_code VARCHAR(20), version INT, axes JSONB)");
+        String axes = "[{\"axisName\":\"API\"}]";
+        String json = PG_PORT == null ? "? FORMAT JSON" : "CAST(? AS JSONB)";
+        db.update("INSERT INTO job_profile VALUES ('server', 1, " + json + ")", "[]");
+        db.update("INSERT INTO job_profile VALUES ('server', 2, " + json + ")", axes);
+        var latest = jobQueries.findLatestAxes(List.of("server", "missing"));
+        assertEquals(1, latest.size());
+        assertEquals("server", latest.getFirst().getJobCode());
+        assertTrue(latest.getFirst().getAxes().contains("API"));
+
+        db.execute("CREATE TABLE outbox(aggregate_id VARCHAR(20), event_type VARCHAR(30), created_at TIMESTAMP)");
+        db.execute("INSERT INTO outbox VALUES ('app', 'JobProfileBuildRequested', CURRENT_TIMESTAMP)");
+        assertEquals(java.util.Set.of("app"), outboxQueries.recentAggregateIds(
+                List.of("web", "app"), "JobProfileBuildRequested", Instant.now().minusSeconds(3600)));
+
+        db.execute("CREATE TABLE ncs_unit(code VARCHAR(20), name VARCHAR(20))");
+        db.execute("INSERT INTO ncs_unit VALUES ('A', '단위 A')");
+        assertEquals("단위 A", unitQueries.findByCodeIn(List.of("A", "B")).getFirst().getName());
+
+        db.execute("""
+                CREATE TABLE star_record(id BIGINT, user_id BIGINT, quest_id BIGINT,
+                    situation TEXT, task TEXT, action TEXT, result TEXT, completeness TEXT,
+                    created_at TIMESTAMP, updated_at TIMESTAMP, deleted_at TIMESTAMP, tags
+                """ + (PG_PORT == null ? "VARCHAR ARRAY)" : "VARCHAR[])"));
+        db.execute("""
+                INSERT INTO star_record(id, user_id, quest_id, deleted_at)
+                VALUES (1, 1, 10, NULL), (2, 2, 11, NULL), (3, 1, 12, CURRENT_TIMESTAMP)
+                """);
+        var rows = starQueries.findByUserIdAndQuestIdInAndDeletedAtIsNull(1L, List.of(10L, 11L, 12L));
+        assertEquals(1, rows.size());
+        assertEquals(10L, rows.getFirst().toDomain().getQuestId());
     }
 
     @Test

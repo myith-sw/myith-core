@@ -43,8 +43,9 @@ public class JobProfileRefreshScheduler {
 
         Instant oneHourAgo = Instant.now().minusSeconds(3600);
 
+        var requested = outboxRepository.recentAggregateIds(jobCodes, "JobProfileBuildRequested", oneHourAgo);
         for (String jobCode : jobCodes) {
-            if (outboxRepository.existsRecentEvent(jobCode, "JobProfileBuildRequested", oneHourAgo)) {
+            if (requested.contains(jobCode)) {
                 log.debug("Skipping {} — recent JobProfileBuildRequested exists", jobCode);
                 continue;
             }

@@ -3,7 +3,10 @@ package com.myith.core.adapter.out.persistence;
 import com.myith.core.application.port.JobProfileReadRepository;
 import org.springframework.stereotype.Repository;
 
+import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.stream.Collectors;
 
 @Repository
 public class JobProfileReadRepositoryAdapter implements JobProfileReadRepository {
@@ -12,6 +15,13 @@ public class JobProfileReadRepositoryAdapter implements JobProfileReadRepository
 
     public JobProfileReadRepositoryAdapter(JobProfileJpaRepository jpaRepository) {
         this.jpaRepository = jpaRepository;
+    }
+
+    @Override
+    public Map<String, String> findLatestAxes(List<String> jobCodes) {
+        if (jobCodes.isEmpty()) return Map.of();
+        return jpaRepository.findLatestAxes(jobCodes).stream().collect(Collectors.toMap(
+                JobProfileJpaRepository.JobAxes::getJobCode, JobProfileJpaRepository.JobAxes::getAxes));
     }
 
     @Override

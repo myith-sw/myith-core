@@ -30,6 +30,13 @@ public class StarRecordRepositoryAdapter implements StarRecordRepository {
     }
 
     @Override
+    public List<StarRecord> findByUserAndQuests(Long userId, List<Long> questIds) {
+        if (questIds.isEmpty()) return List.of();
+        return jpaRepository.findByUserIdAndQuestIdInAndDeletedAtIsNull(userId, questIds)
+                .stream().map(StarRecordJpaEntity::toDomain).toList();
+    }
+
+    @Override
     public List<StarRecord> findByCursor(Long userId, Long cursor, String completeness, int size) {
         return jpaRepository.findByCursor(userId, cursor, completeness, PageRequest.of(0, size))
                 .stream()

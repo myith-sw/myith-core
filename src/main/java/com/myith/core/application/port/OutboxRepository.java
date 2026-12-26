@@ -3,6 +3,7 @@ package com.myith.core.application.port;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 public interface OutboxRepository {
@@ -18,7 +19,7 @@ public interface OutboxRepository {
 
     void markFailed(Long id);
 
-    boolean existsRecentEvent(String aggregateId, String eventType, Instant since);
+    Set<String> recentAggregateIds(List<String> ids, String eventType, Instant since);
 
     Optional<Instant> findCreatedAtByEventId(UUID eventId);
 

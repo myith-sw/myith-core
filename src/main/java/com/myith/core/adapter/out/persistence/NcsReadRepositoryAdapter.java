@@ -4,7 +4,9 @@ import com.myith.core.application.port.NcsReadRepository;
 import org.springframework.stereotype.Repository;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.stream.Collectors;
 
 @Repository
 public class NcsReadRepositoryAdapter implements NcsReadRepository {
@@ -16,6 +18,13 @@ public class NcsReadRepositoryAdapter implements NcsReadRepository {
                                     NcsCertificationJpaRepository certRepo) {
         this.unitRepo = unitRepo;
         this.certRepo = certRepo;
+    }
+
+    @Override
+    public Map<String, String> findNamesByCodes(List<String> codes) {
+        if (codes.isEmpty()) return Map.of();
+        return unitRepo.findByCodeIn(codes).stream().collect(Collectors.toMap(
+                NcsUnitJpaRepository.UnitName::getCode, NcsUnitJpaRepository.UnitName::getName));
     }
 
     @Override

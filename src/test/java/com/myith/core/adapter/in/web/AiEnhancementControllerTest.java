@@ -169,6 +169,6 @@ class AiEnhancementControllerTest {
         @Override public void markPublished(Long id) {}
         @Override public void incrementRetry(Long id) {}
         @Override public void markFailed(Long id) {}
-        @Override public boolean existsRecentEvent(String aggregateId, String eventType, Instant since) { return false; }
+        @Override public java.util.Set<String> recentAggregateIds(java.util.List<String> ids, String eventType, Instant since) { return java.util.Set.of(); }
     }
 }
