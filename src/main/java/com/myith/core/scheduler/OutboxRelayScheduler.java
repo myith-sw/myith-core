@@ -1,6 +1,7 @@
 package com.myith.core.scheduler;
 
 import com.myith.core.application.port.OutboxRepository;
+import com.myith.core.common.PayloadLimit;
 import com.myith.core.application.port.OutboxRepository.OutboxEvent;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -43,7 +44,7 @@ public class OutboxRelayScheduler {
             try {
                 String routingKey = event.eventType();
                 rabbitTemplate.send(exchange, routingKey,
-                        MessageBuilder.withBody(event.payload().getBytes())
+                        MessageBuilder.withBody(PayloadLimit.encode(event.payload()))
                                 .setContentType(MessageProperties.CONTENT_TYPE_JSON)
                                 .setHeader("eventId", event.eventId().toString())
                                 .setHeader("eventType", event.eventType())
@@ -52,12 +53,16 @@ public class OutboxRelayScheduler {
 
                 outboxRepository.markPublished(event.id());
                 log.info("Outbox relayed: eventId={}, type={}", event.eventId(), event.eventType());
+            } catch (PayloadLimit.BodyTooLargeException e) {
+                // 과거 이력이나 jsonb 재직렬화로 한도를 넘긴 본문은 재시도해도 전송할 수 없다.
+                outboxRepository.markFailed(event.id());
+                log.warn("Outbox event exceeds payload limit, eventId={}", event.eventId());
             } catch (Exception e) {
                 outboxRepository.incrementRetry(event.id());
                 if (event.retryCount() + 1 >= maxRetries) {
                     outboxRepository.markFailed(event.id());
                 }
-                log.error("Outbox relay failed: eventId={}, retries={}", event.eventId(), event.retryCount() + 1, e);
+                log.error("Outbox relay failed: eventId={}, retries={}", event.eventId(), event.retryCount() + 1);
             }
         }
     }

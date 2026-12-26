@@ -169,21 +169,18 @@ public class AiEnhancementController {
                     .body(ErrorResponse.of("INVALID_REQUEST_ID", "requestId 형식이 올바르지 않습니다.", requestId()));
         }
 
-        String uuidStr = uuid.toString();
-        Optional<String> resultJson = resultStore.find(uuidStr);
-
-        if (resultJson.isPresent()) {
-            return handleResult(requestId, resultJson.get());
-        }
-
-        // 결과 없음 — outbox에서 경과 시간 판정
-        Optional<Instant> createdAt = outboxRepository.findCreatedAtByEventId(uuid);
-        if (createdAt.isEmpty()) {
+        // 캐시가 따뜻해도 현재 퀘스트와 로드맵 소유권을 먼저 확인한다.
+        var owned = outboxRepository.findOwnedEnhancement(uuid, userId);
+        if (owned.isEmpty()) {
             return ResponseEntity.status(HttpStatus.NOT_FOUND)
                     .body(ErrorResponse.of("NOT_FOUND", "해당 AI 보완 요청을 찾을 수 없습니다.", requestId()));
         }
+        Optional<String> resultJson = resultStore.find(uuid.toString());
+        if (resultJson.isPresent()) {
+            return handleResult(requestId, resultJson.get(), owned.get(), userId, uuid);
+        }
 
-        if (Duration.between(createdAt.get(), Instant.now()).getSeconds() > timeoutSeconds) {
+        if (Duration.between(owned.get().createdAt(), Instant.now()).getSeconds() > timeoutSeconds) {
             return ResponseEntity.ok(ApiResponse.of(
                     new AiEnhancementResultResponse(requestId, null, "FAILED",
                             new EnhancedStar("AI 처리 시간이 초과되었습니다.", "", "", ""),
@@ -198,7 +195,9 @@ public class AiEnhancementController {
     /** "aie_" 접두어가 있으면 벗겨 순수 UUID로 만든다. 저장 키와 형식을 맞춘다. */
     private static UUID normalizeRequestId(String raw) {
         String s = raw.startsWith("aie_") ? raw.substring(4) : raw;
-        return UUID.fromString(s);
+        UUID id = UUID.fromString(s);
+        if (!id.toString().equalsIgnoreCase(s)) throw new IllegalArgumentException("Invalid request ID");
+        return id;
     }
 
     private String requestId() {
@@ -206,9 +205,15 @@ public class AiEnhancementController {
         return traceId != null ? traceId : "req_unknown";
     }
 
-    private ResponseEntity<ApiResponse<AiEnhancementResultResponse>> handleResult(String requestId, String json) {
+    private ResponseEntity<ApiResponse<AiEnhancementResultResponse>> handleResult(
+            String requestId, String json, OutboxRepository.EnhancementRequest owned, Long userId, UUID uuid) {
         try {
             JsonNode node = objectMapper.readTree(json);
+            if (!node.isObject() || !matches(node, "questId", owned.questId())
+                    || !matches(node, "roadmapId", owned.roadmapId())
+                    || !matches(node, "userId", userId) || !matches(node, "requestId", uuid)) {
+                throw new IllegalArgumentException("Mismatched result");
+            }
             String status = node.has("status") ? node.get("status").asText() : "COMPLETED";
 
             if ("FAILED".equals(status)) {
@@ -251,6 +256,10 @@ public class AiEnhancementController {
                             new EnhancedStar("AI 보완 중 오류가 발생했습니다.", "", "", ""),
                             List.of(), null, "INTERNAL_ERROR", null)));
         }
+    }
+
+    private static boolean matches(JsonNode node, String key, Object expected) {
+        return !node.hasNonNull(key) || expected.toString().equals(node.path(key).asText());
     }
 
     // -- Response DTOs --

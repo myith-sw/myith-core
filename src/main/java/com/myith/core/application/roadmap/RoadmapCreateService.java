@@ -3,6 +3,7 @@ package com.myith.core.application.roadmap;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.myith.core.application.port.*;
+import com.myith.core.application.upload.PortfolioKey;
 import com.myith.core.application.port.JobProfileReadRepository.JobProfileData;
 import com.myith.core.domain.roadmap.MasteryMerger.CompetencyEntry;
 import com.myith.core.domain.character.Character;
@@ -73,6 +74,13 @@ public class RoadmapCreateService {
         // 0. experiences 상한 검증
         if (cmd.experiences() != null && cmd.experiences().size() > maxExperiences) {
             throw new ExperiencesLimitExceededException(maxExperiences);
+        }
+
+        // 사용자별 파일 경로는 기존 로드맵이나 발행 대기열을 변경하기 전에 확인한다.
+        if (cmd.experiences() != null) {
+            for (ExperienceDto experience : cmd.experiences()) {
+                PortfolioKey.requireOwner(userId, experience.fileKey());
+            }
         }
 
         // 1. job_profile 조회

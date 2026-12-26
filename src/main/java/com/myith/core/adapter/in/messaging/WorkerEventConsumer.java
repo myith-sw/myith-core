@@ -8,6 +8,7 @@ import com.myith.core.adapter.in.sse.SseRegistry;
 import com.myith.core.application.port.AiEnhancementResultStore;
 import com.myith.core.application.roadmap.WorkerEventService;
 import com.myith.core.common.IdCodec;
+import com.myith.core.common.PayloadLimit;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.amqp.core.Message;
@@ -46,6 +47,10 @@ public class WorkerEventConsumer {
 
     @RabbitListener(queues = "#{instanceQueue.name}")
     public void handleWorkerEvent(Message message) {
+        if (message.getBody().length > PayloadLimit.MAX_BYTES) {
+            log.warn("Skipping oversized worker event");
+            return;
+        }
         var headers = message.getMessageProperties().getHeaders();
         UUID id = uuid(headers.get("eventId"));
         if (id == null || !(headers.get("eventType") instanceof String type)) {
@@ -67,10 +72,13 @@ public class WorkerEventConsumer {
         Long roadmapId = positiveId(payload.path("roadmapId"));
         switch (type) {
             case "RoadmapGenerationProgress" -> {
-                if (roadmapId != null && sse.hasConnection(roadmapId)) {
-                    sse.send(roadmapId, "progress", Map.of(
-                            "step", payload.path("step").asText(""),
-                            "percent", payload.path("percent").asInt(0)));
+                JsonNode percent = payload.path("percent");
+                String step = payload.path("step").textValue();
+                if (roadmapId == null || step == null || step.isBlank() || step.length() > 100
+                        || !percent.isIntegralNumber() || !percent.canConvertToInt()
+                        || percent.intValue() < 0 || percent.intValue() > 100) return;
+                if (sse.hasConnection(roadmapId)) {
+                    sse.send(roadmapId, "progress", Map.of("step", step, "percent", percent.intValue()));
                 }
             }
             case "StarFeedbackCompleted" -> {

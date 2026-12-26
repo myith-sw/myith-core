@@ -21,7 +21,9 @@ public interface OutboxRepository {
 
     Set<String> recentAggregateIds(List<String> ids, String eventType, Instant since);
 
-    Optional<Instant> findCreatedAtByEventId(UUID eventId);
+    Optional<EnhancementRequest> findOwnedEnhancement(UUID eventId, Long userId);
+
+    record EnhancementRequest(Instant createdAt, Long questId, Long roadmapId) {}
 
     record OutboxEvent(Long id, UUID eventId, String eventType,
                        String payload, int retryCount) {}

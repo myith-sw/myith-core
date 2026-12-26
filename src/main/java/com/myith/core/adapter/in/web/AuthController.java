@@ -11,6 +11,7 @@ import io.swagger.v3.oas.annotations.security.SecurityRequirements;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Size;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -107,7 +108,7 @@ public class AuthController {
     @Schema(name = "GoogleLoginRequest")
     record GoogleLoginRequest(
             @Schema(description = "Google에서 받은 ID Token", example = "eyJhbGciOiJSUzI1NiIs...")
-            @NotBlank String idToken
+            @NotBlank @Size(max = 8192) String idToken
     ) {}
 
     @Schema(name = "GoogleLoginResponse")
@@ -125,7 +126,7 @@ public class AuthController {
     @Schema(name = "RefreshRequest")
     record RefreshRequest(
             @Schema(description = "리프레시 토큰", example = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c3JfMDFKM0FCQyJ9.xyz")
-            @NotBlank String refreshToken
+            @NotBlank @Size(max = 8192) String refreshToken
     ) {}
 
     @Schema(name = "RefreshResponse")

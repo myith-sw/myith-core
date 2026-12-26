@@ -25,7 +25,7 @@ public class TraceIdFilter extends OncePerRequestFilter {
                                     HttpServletResponse response,
                                     FilterChain filterChain) throws ServletException, IOException {
         String traceId = request.getHeader(TRACE_ID_HEADER);
-        if (traceId == null || traceId.isBlank()) {
+        if (traceId == null || !traceId.matches("[A-Za-z0-9_-]{1,64}")) {
             traceId = UUID.randomUUID().toString();
         }
         MDC.put(TRACE_ID_KEY, traceId);

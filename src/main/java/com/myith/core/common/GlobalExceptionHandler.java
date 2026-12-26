@@ -13,6 +13,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
@@ -29,6 +31,18 @@ public class GlobalExceptionHandler {
     private String requestId() {
         String traceId = MDC.get("traceId");
         return traceId != null ? traceId : "req_unknown";
+    }
+
+    @ExceptionHandler({HttpMessageNotReadableException.class, MethodArgumentTypeMismatchException.class})
+    public ResponseEntity<ErrorResponse> invalidFormat() {
+        return ResponseEntity.badRequest().body(
+                ErrorResponse.of("INVALID_REQUEST", "요청 형식이 올바르지 않습니다.", requestId()));
+    }
+
+    @ExceptionHandler(PayloadLimit.BodyTooLargeException.class)
+    public ResponseEntity<ErrorResponse> payloadTooLarge() {
+        return ResponseEntity.status(HttpStatus.PAYLOAD_TOO_LARGE).body(
+                ErrorResponse.of("PAYLOAD_TOO_LARGE", "요청 본문의 허용 크기를 초과했습니다.", requestId()));
     }
 
     @ExceptionHandler(MethodArgumentNotValidException.class)
@@ -48,7 +62,7 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(GoogleTokenVerifier.GoogleVerificationException.class)
     public ResponseEntity<ErrorResponse> handleGoogleVerification(GoogleTokenVerifier.GoogleVerificationException e) {
-        log.error("Google verification failed", e);
+        log.error("Google verification failed");
         return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
                 .body(ErrorResponse.of("INTERNAL_ERROR", "Google 인증 서비스에 연결할 수 없습니다.", requestId()));
     }
@@ -141,12 +155,12 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(IllegalArgumentException.class)
     public ResponseEntity<ErrorResponse> handleIllegalArgument(IllegalArgumentException e) {
         return ResponseEntity.badRequest()
-                .body(ErrorResponse.of("INVALID_REQUEST", e.getMessage(), requestId()));
+                .body(ErrorResponse.of("INVALID_REQUEST", "요청한 값을 확인해 주세요.", requestId()));
     }
 
     @ExceptionHandler(Exception.class)
     public ResponseEntity<ErrorResponse> handleUnexpected(Exception e) {
-        log.error("Unexpected error", e);
+        log.error("Unexpected error ({})", e.getClass().getSimpleName());
         return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
                 .body(ErrorResponse.of("INTERNAL_ERROR", "서버 오류가 발생했습니다.", requestId()));
     }

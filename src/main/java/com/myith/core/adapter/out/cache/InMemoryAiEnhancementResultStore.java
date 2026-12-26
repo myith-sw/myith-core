@@ -2,6 +2,7 @@ package com.myith.core.adapter.out.cache;
 
 import com.myith.core.application.port.AiEnhancementResultStore;
 import org.springframework.stereotype.Component;
+import org.springframework.scheduling.annotation.Scheduled;
 
 import java.time.Instant;
 import java.util.Optional;
@@ -24,11 +25,23 @@ public class InMemoryAiEnhancementResultStore implements AiEnhancementResultStor
         if (entry == null) {
             return Optional.empty();
         }
-        if (Instant.now().isAfter(entry.expiresAt())) {
-            store.remove(requestId);
+        if (!Instant.now().isBefore(entry.expiresAt())) {
+            store.remove(requestId, entry);
             return Optional.empty();
         }
         return Optional.of(entry.json());
+    }
+
+    // 사용자가 조회하지 않은 결과도 만료 이후 메모리에서 제거한다.
+    @Scheduled(fixedDelay = 60_000)
+    int purgeExpired() {
+        Instant now = Instant.now();
+        int removed = 0;
+        for (var item : store.entrySet()) {
+            var value = item.getValue();
+            if (!now.isBefore(value.expiresAt()) && store.remove(item.getKey(), value)) removed++;
+        }
+        return removed;
     }
 
     private record TimedEntry(String json, Instant expiresAt) {}

@@ -34,6 +34,7 @@ class AiEnhancementControllerTest {
         UUID uuid = UUID.randomUUID();
         String completedPayload = """
                 {"status":"COMPLETED","enhancedStar":{"situation":"s","task":"t","action":"a","result":"r"}}""";
+        outboxRepository.setCreatedAt(uuid, Instant.now());
         resultStore.save(uuid.toString(), completedPayload, 30);
 
         var response = controller.getResult(1L, "aie_" + uuid);
@@ -48,6 +49,7 @@ class AiEnhancementControllerTest {
     @DisplayName("접두어 없는 순수 UUID로도 정상 조회된다")
     void rawUuidAlsoWorks() {
         UUID uuid = UUID.randomUUID();
+        outboxRepository.setCreatedAt(uuid, Instant.now());
         resultStore.save(uuid.toString(), """
                 {"status":"COMPLETED","enhancedStar":{"situation":"s","task":"t","action":"a","result":"r"}}""", 30);
 
@@ -62,6 +64,7 @@ class AiEnhancementControllerTest {
     @DisplayName("COMPLETED 결과에 questId가 숫자로 있으면 qst_ 접두사가 붙어야 한다")
     void completedResult_questIdHasPrefix() {
         UUID uuid = UUID.randomUUID();
+        outboxRepository.setCreatedAt(uuid, Instant.now());
         resultStore.save(uuid.toString(), """
                 {"status":"COMPLETED","questId":5,"enhancedStar":{"situation":"s","task":"t","action":"a","result":"r"}}""", 30);
 
@@ -77,6 +80,7 @@ class AiEnhancementControllerTest {
     @DisplayName("FAILED 결과에 questId가 없으면 null이어야 한다 (qst_0 아님)")
     void failedResult_questIdIsNull() {
         UUID uuid = UUID.randomUUID();
+        outboxRepository.setCreatedAt(uuid, Instant.now());
         resultStore.save(uuid.toString(), """
                 {"status":"FAILED","errorCode":"AI_PROVIDER_TIMEOUT"}""", 30);
 
@@ -136,6 +140,21 @@ class AiEnhancementControllerTest {
         assertEquals(400, response2.getStatusCode().value());
     }
 
+    @Test
+    void cachedResultStillRequiresOwnerAndMatchingQuest() {
+        UUID id = UUID.randomUUID();
+        outboxRepository.setCreatedAt(id, Instant.now());
+        resultStore.save(id.toString(), """
+                {"questId":8,"resumeDraft":"private-result"}""", 30);
+        var denied = controller.getResult(2L, id.toString());
+        assertEquals(404, denied.getStatusCode().value());
+        assertFalse(denied.getBody().toString().contains("private-result"));
+        var mismatched = controller.getResult(1L, id.toString());
+        assertTrue(mismatched.getBody().toString().contains("INTERNAL_ERROR"));
+        assertFalse(mismatched.getBody().toString().contains("private-result"));
+        assertEquals(400, controller.getResult(1L, "aie_1-1-1-1-1").getStatusCode().value());
+    }
+
     // ── Stubs ──
 
     private static class StubResultStore implements AiEnhancementResultStore {
@@ -160,8 +179,9 @@ class AiEnhancementControllerTest {
         }
 
         @Override
-        public Optional<Instant> findCreatedAtByEventId(UUID eventId) {
-            return Optional.ofNullable(createdAts.get(eventId));
+        public Optional<EnhancementRequest> findOwnedEnhancement(UUID eventId, Long userId) {
+            if (!Long.valueOf(1).equals(userId)) return Optional.empty();
+            return Optional.ofNullable(createdAts.get(eventId)).map(time -> new EnhancementRequest(time, 5L, 7L));
         }
 
         @Override public void save(String aggregateType, String aggregateId, UUID eventId, String eventType, String payloadJson) {}

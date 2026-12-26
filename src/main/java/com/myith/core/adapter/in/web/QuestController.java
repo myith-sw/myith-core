@@ -503,8 +503,8 @@ public class QuestController {
     @Schema(name = "AiEnhancementRequest")
     record AiEnhancementRequest(
             @Valid @Schema(description = "AI 보완을 요청할 STAR 원문입니다. 각 필드 최대 2000자") StarInput star,
-            @Schema(description = "결과물 언어 로케일입니다", example = "ko-KR") String locale,
-            @Schema(description = "자기소개서 초안 문체 스타일입니다", example = "concise-professional") String style
+            @Schema(description = "결과물 언어 로케일입니다", example = "ko-KR") @Size(max = 32) String locale,
+            @Schema(description = "자기소개서 초안 문체 스타일입니다", example = "concise-professional") @Size(max = 100) String style
     ) {}
 
     @Schema(name = "AiEnhancementAcceptedResponse")

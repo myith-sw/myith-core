@@ -96,6 +96,7 @@ class WorkerEventTransactionTest {
 
     @Autowired JdbcTemplate db;
     @Autowired WorkerEventService service;
+    @Autowired RoadmapCreateService creation;
     @Autowired WorkerEventConsumer consumer;
     @Autowired ConsistencyScheduler scheduler;
     @Autowired RoadmapRepository roadmaps;
@@ -121,6 +122,8 @@ class WorkerEventTransactionTest {
     @BeforeAll
     void createSchema() {
         if (PG_PORT != null) db.execute("CREATE SCHEMA " + SCHEMA);
+        db.execute("CREATE TABLE quest(id BIGINT PRIMARY KEY, roadmap_id BIGINT, deleted_at TIMESTAMP)");
+        db.execute("CREATE TABLE outbox(aggregate_id VARCHAR(20), aggregate_type VARCHAR(30), event_id UUID, event_type VARCHAR(30), created_at TIMESTAMP WITH TIME ZONE)");
         db.execute("CREATE TABLE processed_event(event_id UUID PRIMARY KEY, consumed_at TIMESTAMP NOT NULL)");
         db.execute("""
                 CREATE TABLE roadmap (
@@ -302,6 +305,34 @@ class WorkerEventTransactionTest {
     }
 
     @Test
+    void invalidUploadStopsBeforeRoadmapCreationAndEventPublication() {
+        String key = "uploads/2/" + UUID.randomUUID() + "/경험.pdf";
+        var cmd = new RoadmapCreateService.CreateCommand("server", 1, "test", "name", List.of(), null,
+                List.of(new RoadmapCreateService.ExperienceDto(null, null, key)));
+        assertThrows(com.myith.core.application.upload.UploadService.InvalidFileException.class,
+                () -> creation.create(1L, cmd));
+        assertEquals(0, db.queryForObject("SELECT count(*) FROM roadmap", Integer.class));
+        org.mockito.Mockito.verifyNoInteractions(outbox);
+    }
+
+    @Test
+    void resultOwnershipFollowsOnlyLiveQuestsAndRoadmaps() {
+        long roadmap = pending(0);
+        UUID eventId = UUID.randomUUID();
+        db.update("INSERT INTO quest(id,roadmap_id) VALUES (31,?)", roadmap);
+        db.update("INSERT INTO outbox VALUES ('31','StarRecord',?,'AiEnhancementRequested',CURRENT_TIMESTAMP)", eventId);
+        var row = outboxQueries.findOwnedEnhancement(eventId, 1L).orElseThrow();
+        assertEquals(31L, row.getQuestId());
+        assertEquals(roadmap, row.getRoadmapId());
+        assertTrue(outboxQueries.findOwnedEnhancement(eventId, 2L).isEmpty());
+        db.update("UPDATE quest SET deleted_at=CURRENT_TIMESTAMP WHERE id=31");
+        assertTrue(outboxQueries.findOwnedEnhancement(eventId, 1L).isEmpty());
+        db.update("UPDATE quest SET deleted_at=NULL WHERE id=31");
+        db.update("UPDATE roadmap SET deleted_at=CURRENT_TIMESTAMP WHERE id=?", roadmap);
+        assertTrue(outboxQueries.findOwnedEnhancement(eventId, 1L).isEmpty());
+    }
+
+    @Test
     void batchReadsRespectLatestProfileAndExcludeDeletedOrForeignRecords() {
         // 격리한 스키마에 조회 투영에 필요한 테스트 열만 둔다.
         db.execute("CREATE TABLE job_profile(job_code VARCHAR(20), version INT, axes JSONB)");
@@ -314,8 +345,7 @@ class WorkerEventTransactionTest {
         assertEquals("server", latest.getFirst().getJobCode());
         assertTrue(latest.getFirst().getAxes().contains("API"));
 
-        db.execute("CREATE TABLE outbox(aggregate_id VARCHAR(20), event_type VARCHAR(30), created_at TIMESTAMP)");
-        db.execute("INSERT INTO outbox VALUES ('app', 'JobProfileBuildRequested', CURRENT_TIMESTAMP)");
+        db.execute("INSERT INTO outbox(aggregate_id,event_type,created_at) VALUES ('app','JobProfileBuildRequested',CURRENT_TIMESTAMP)");
         assertEquals(java.util.Set.of("app"), outboxQueries.recentAggregateIds(
                 List.of("web", "app"), "JobProfileBuildRequested", Instant.now().minusSeconds(3600)));
 

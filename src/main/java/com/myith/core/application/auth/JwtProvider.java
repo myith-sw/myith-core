@@ -10,6 +10,8 @@ import org.springframework.stereotype.Component;
 import javax.crypto.SecretKey;
 import java.nio.charset.StandardCharsets;
 import java.util.Date;
+import java.util.Optional;
+import java.util.UUID;
 
 @Component
 public class JwtProvider {
@@ -35,27 +37,24 @@ public class JwtProvider {
         return createToken(userId, "refresh", refreshTokenExpiry);
     }
 
-    public Long getUserIdFromToken(String token) {
-        Claims claims = parseToken(token);
-        return Long.parseLong(claims.getSubject());
-    }
-
-    public boolean validateToken(String token) {
+    public Optional<Long> verifyUser(String token, String type) {
+        if (token == null || token.isBlank() || token.length() > 8192) return Optional.empty();
         try {
-            parseToken(token);
-            return true;
-        } catch (JwtException | IllegalArgumentException e) {
-            return false;
+            Claims claims = parseToken(token);
+            if (!type.equals(claims.get("type", String.class)) || claims.getExpiration() == null) {
+                return Optional.empty();
+            }
+            long id = Long.parseLong(claims.getSubject());
+            return id > 0 ? Optional.of(id) : Optional.empty();
+        } catch (JwtException | IllegalArgumentException error) {
+            return Optional.empty();
         }
-    }
-
-    public String getTokenType(String token) {
-        return parseToken(token).get("type", String.class);
     }
 
     private String createToken(Long userId, String type, long expiry) {
         Date now = new Date();
         return Jwts.builder()
+                .id(UUID.randomUUID().toString())
                 .subject(String.valueOf(userId))
                 .claim("type", type)
                 .issuedAt(now)

@@ -61,4 +61,13 @@ class WorkerEventConsumerTest {
                 "{\"roadmapId\":\"42\",\"competencies\":[]}"));
         verify(service).competencyExtracted(id, 42L);
     }
+
+    @Test
+    void oversizedMessagesAndOutOfRangeProgressAreIgnored() {
+        String large = "{\"roadmapId\":42,\"extra\":\"" + "a".repeat(1024 * 1024) + "\"}";
+        consumer.handleWorkerEvent(message("CompetencyExtracted", id.toString(), large));
+        consumer.handleWorkerEvent(message("RoadmapGenerationProgress", id.toString(),
+                "{\"roadmapId\":42,\"step\":\"저장\",\"percent\":101}"));
+        verifyNoInteractions(sse, service);
+    }
 }

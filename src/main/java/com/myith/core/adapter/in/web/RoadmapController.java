@@ -435,44 +435,44 @@ public class RoadmapController {
             @Schema(description = "캐릭터 닉네임입니다. trim 후 1~20자이며 생략하면 null로 저장됩니다.", example = "견습 서버 개발자")
             @Size(min = 1, max = 20) String nickname,
             @Schema(description = "자가진단 응답 목록입니다. 모든 필수 문항에 대해 응답해야 합니다.")
-            @NotEmpty List<AnswerRequest> answers,
+            @NotEmpty @Size(max = 200) List<@NotNull @Valid AnswerRequest> answers,
             @Schema(description = "자기 평가 서술(강점·어려움)입니다. 이 필드나 experiences 중 하나라도 있으면 202 비동기 분석으로 처리됩니다.")
-            NarrativeRequest narrative,
+            @Valid NarrativeRequest narrative,
             @Schema(description = "프로젝트 경험 카드 목록입니다. 있으면 202 비동기 분석으로 처리됩니다. 카드별로 서술·링크·파일을 각각 전달합니다. 최대 3개")
-            @Size(max = 3, message = "경험 카드는 최대 3개까지 등록할 수 있습니다.") List<ExperienceRequest> experiences,
+            @Size(max = 3, message = "경험 카드는 최대 3개까지 등록할 수 있습니다.") List<@NotNull @Valid ExperienceRequest> experiences,
             @Schema(description = "(레거시) 프론트 구버전이 보내는 GitHub URL. experiences[].repoUrl 로 합성된다.", hidden = true)
-            String repoUrl,
+            @Size(max = 2048) String repoUrl,
             @Schema(description = "(레거시) 프론트 구버전이 보내는 파일 키. experiences[].fileKey 로 합성된다.", hidden = true)
-            String fileKey
+            @Size(max = 256) String fileKey
     ) {}
 
     @Schema(name = "AnswerRequest")
     record AnswerRequest(
             @Schema(description = "스킬 코드입니다. GET /api/jobs/{jobCode}/diagnosis 응답의 questions[].skillCode 값을 사용합니다.", example = "git")
-            @NotBlank String skillCode,
+            @NotBlank @Size(max = 100) String skillCode,
             @Schema(description = "자가진단 수준 ID입니다. GET /api/jobs/{jobCode}/diagnosis 응답의 levels[].id 값을 사용합니다.", example = "tried",
                     allowableValues = {"unknown", "heard", "tried", "independent"})
-            @NotBlank String level
+            @NotBlank @Size(max = 32) String level
     ) {}
 
     @Schema(name = "NarrativeRequest")
     record NarrativeRequest(
             @Schema(description = "자신의 강점에 대한 자유 서술입니다. null 허용입니다.", example = "Java와 Spring이 가장 익숙합니다.")
-            String strength,
+            @Size(max = 20000) String strength,
             @Schema(description = "어려움을 느끼는 부분에 대한 자유 서술입니다. null 허용입니다.", example = "성능 최적화는 아직 해본 적이 없습니다.")
-            String difficulty,
+            @Size(max = 20000) String difficulty,
             @Schema(description = "(레거시) 프론트 구버전이 보내는 경험 서술. experiences[].content 로 합성된다.", hidden = true)
-            String experience
+            @Size(max = 20000) String experience
     ) {}
 
     @Schema(name = "ExperienceRequest")
     record ExperienceRequest(
             @Schema(description = "경험 서술 텍스트입니다. null 허용이며 repoUrl·fileKey와 독립적으로 사용할 수 있습니다.", example = "스프링으로 커뮤니티 CRUD를 만들어봤습니다.")
-            String content,
+            @Size(max = 20000) String content,
             @Schema(description = "GitHub 저장소 URL입니다. null 허용입니다.", example = "https://github.com/user/community")
-            String repoUrl,
-            @Schema(description = "POST /api/uploads/presign에서 받은 파일 키입니다. null 허용입니다.", example = "portfolio/usr_01J3ABC/9f2c1d.pdf")
-            String fileKey
+            @Size(max = 2048) String repoUrl,
+            @Schema(description = "POST /api/uploads/presign에서 받은 파일 키입니다. null 허용입니다.", example = "uploads/12/97009589-330d-44c2-8a73-94ccf814b577/portfolio.pdf")
+            @Size(max = 256) String fileKey
     ) {}
 
     @Schema(name = "CreateRoadmapResponse")

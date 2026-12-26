@@ -2,6 +2,8 @@ package com.myith.core.adapter.in.web;
 
 import com.myith.core.adapter.in.sse.SseRegistry;
 import com.myith.core.common.IdCodec;
+import com.myith.core.application.port.RoadmapRepository;
+import com.myith.core.application.roadmap.RoadmapQueryService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.media.Content;
 import io.swagger.v3.oas.annotations.media.ExampleObject;
@@ -20,8 +22,11 @@ public class SseController {
 
     private final SseRegistry sseRegistry;
 
-    public SseController(SseRegistry sseRegistry) {
+    private final RoadmapRepository roadmaps;
+
+    public SseController(SseRegistry sseRegistry, RoadmapRepository roadmaps) {
         this.sseRegistry = sseRegistry;
+        this.roadmaps = roadmaps;
     }
 
     @Operation(
@@ -72,6 +77,13 @@ public class SseController {
     @GetMapping(value = "/api/roadmaps/{roadmapId}/progress", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public SseEmitter progress(@AuthenticationPrincipal Long userId,
                                @PathVariable String roadmapId) {
-        return sseRegistry.register(IdCodec.decode(roadmapId));
+        if (!roadmapId.matches("rmp_[1-9][0-9]{0,18}")) {
+            throw new IllegalArgumentException("잘못된 로드맵 ID입니다.");
+        }
+        long id = IdCodec.decode(roadmapId);
+        var roadmap = roadmaps.findById(id)
+                .orElseThrow(() -> new RoadmapQueryService.RoadmapNotFoundException(id));
+        RoadmapQueryService.validateOwnership(roadmap, userId);
+        return sseRegistry.register(id);
     }
 }
