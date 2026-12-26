@@ -1,2 +1,67 @@
-# myith-core
-MYiTH API 서버
+# MYiTH Core
+
+자가진단 답변과 Worker의 역량 분석 결과로 학습 로드맵을 만드는 Spring Boot API 서버입니다. Core가 퀘스트를 구성하고 대시보드에 보여 줄 완료율을 계산합니다.
+
+## 이번 브랜치에서 달라진 점
+
+`test/worker-event-consistency`는 `main`의 `dcb341a`에서 시작했습니다. 리뷰할 때는 **같은 로드맵을 두 번 만드는 상황**과 **저장 도중 실패한 경우**를 먼저 확인해 주세요.
+
+예를 들어 Worker가 로드맵 42번의 분석을 끝낸 시점에 복구 스케줄러도 42번을 발견할 수 있습니다. 먼저 처리한 쪽이 퀘스트와 대시보드를 저장하면 뒤에서 기다리던 쪽은 최신 상태를 확인하고 종료합니다. 저장이 실패하면 미완성 퀘스트와 처리 기록이 함께 취소됩니다. 사용자에게는 저장이 완료된 뒤에만 `done`이 전달됩니다.
+
+| 상황 | 기존 main | 이번 변경 |
+|---|---|---|
+| 같은 이벤트를 여러 서버가 수신 | 처리 여부를 조회한 다음 별도로 저장 | 고유한 이벤트 ID를 한 번의 INSERT로 선점합니다. 이미 처리한 ID면 변경을 생략합니다. |
+| 다른 이벤트가 동일 로드맵을 가리킴 | 서로 다른 이벤트 ID여서 동시에 조립 가능 | 해당 로드맵 행을 잠그고 최신 상태가 `ANALYZING`일 때만 조립합니다. |
+| 진행률과 이전 형식의 피드백 | 처리 기록을 먼저 조회 | 현재 서버의 연결만 확인합니다. 진행률을 위한 처리 이력 조회는 0회입니다. Worker의 최종 진행률 뒤에 90%를 다시 보내지 않습니다. |
+| 복구 대상 조회 | 후보 전체를 한 트랜잭션에서 처리하고 조립 시 역량을 다시 조회 | 후보 ID만 가져오고 한 건씩 독립적으로 처리합니다. 역량을 한 번 읽어 대기 판단과 조립에 함께 사용합니다. |
+| 스냅샷 저장 실패 | 즉시 조립에서 예외를 내부 처리하거나 복구 배치 전체에 영향을 줄 수 있음 | 해당 건의 쓰기만 취소합니다. 다음 후보는 계속 처리합니다. |
+| 완료 알림과 AI 보완 결과 | DB 커밋 전에 사용자에게 결과가 보일 수 있음 | 커밋 이후에만 연결된 화면에 알림을 보냅니다. 메모리 캐시도 커밋 후에 채웁니다. |
+
+### 이벤트 하나가 처리되는 순서
+
+1. [WorkerEventConsumer](src/main/java/com/myith/core/adapter/in/messaging/WorkerEventConsumer.java)가 헤더의 이벤트 종류와 UUID, JSON 본문, 작업별 ID를 확인합니다. 형식이 잘못된 메시지는 처리 기록을 만들지 않습니다. 원문이나 AI 답변을 로그에 출력하지 않습니다.
+2. [WorkerEventService](src/main/java/com/myith/core/application/roadmap/WorkerEventService.java)가 [processed_event에 INSERT](src/main/java/com/myith/core/adapter/out/persistence/ProcessedEventJpaRepository.java)합니다. 이미 처리한 키는 PostgreSQL의 `ON CONFLICT DO NOTHING`으로 건너뜁니다. 이 구문은 기존 기본 키를 사용합니다.
+3. [로드맵 행 잠금](src/main/java/com/myith/core/adapter/out/persistence/RoadmapJpaRepository.java)을 확보한 뒤 삭제 여부와 상태를 확인합니다. 이미 `READY` 또는 `FAILED`이면 다시 조립하지 않습니다. 작업 중 다른 로드맵은 각자 처리할 수 있습니다.
+4. [RoadmapCreateService](src/main/java/com/myith/core/application/roadmap/RoadmapCreateService.java)가 자가진단과 근거 있는 역량을 결합합니다. 처리 기록, 퀘스트, 스냅샷, 로드맵 상태는 한 트랜잭션에서 저장됩니다.
+5. 성공한 뒤에만 서버에서 화면으로 보내는 단방향 알림인 SSE로 `done`과 `{"roadmapId":"rmp_42"}`를 전달합니다. 프로필이 없으면 기존 규칙대로 `FAILED`와 오류 알림을 처리합니다.
+
+### 늦어진 분석을 복구하는 기준
+
+[ConsistencyScheduler](src/main/java/com/myith/core/scheduler/ConsistencyScheduler.java)는 1분마다 지연 후보를 찾습니다. 잠금을 기다리는 동안 다른 서버가 재시도했을 수도 있어서 마지막 변경 시각과 재시도 횟수를 다시 읽습니다.
+
+- `CompetencyExtracted`가 도착했으면 추출 결과가 빈 배열이어도 자가진단으로 바로 조립합니다.
+- 이벤트가 도착하지 않았어도 역량 데이터가 있으면 복구 시 바로 조립합니다.
+- 두 신호가 모두 없으면 기본 180초 이상 지연된 건을 대상으로 재시도합니다. 세 번째 시도에서 자가진단으로 조립합니다. 기다리는 동안 마지막 변경 시각도 갱신됩니다.
+- 기본값은 [application.yml](src/main/resources/application.yml)의 `policy.analysis.timeout-seconds`, `policy.consistency.max-retries`, `policy.ai-enhancement.result-ttl-minutes`에서 확인할 수 있습니다.
+
+## 직접 검증하기
+
+Java 21에서 다음 명령을 실행합니다. Gradle 8.13 래퍼 파일과 실행 스크립트를 복구했습니다. 기본 테스트에는 H2의 PostgreSQL 호환 모드가 사용됩니다. 외부 브로커나 운영 데이터가 필요 없습니다.
+
+```bash
+./gradlew test --rerun-tasks
+./gradlew test --tests '*WorkerEventTransactionTest' --rerun-tasks
+```
+
+실제 PostgreSQL에서도 재현하려면 별도 로컬 서버에 테스트 전용 `myith_core_test` DB와 스키마 생성 권한이 있는 `myith_test` 계정을 준비합니다. `MYITH_TEST_PG_PASSWORD`는 로컬 환경에서만 주입하세요. 아래 예시는 55478 포트를 사용합니다. 테스트는 127.0.0.1의 해당 DB에 임의 이름의 전용 스키마를 만들고 테스트가 끝나면 그 스키마만 제거합니다.
+
+```bash
+MYITH_TEST_PG_PORT=55478 ./gradlew test --rerun-tasks
+```
+
+| 확인 항목 | 관찰한 결과 |
+|---|---|
+| Java 21 전체 테스트 | H2 2.3.232와 PostgreSQL 17.5에서 각각 61건 통과, 건너뛴 테스트 0건 |
+| 같은 이벤트 2건, 새 이벤트 1건, 복구 1건 동시 시작 | 서로 다른 이벤트 ID 2개가 기록되고 퀘스트 저장은 1회입니다. 완료 알림도 1회입니다. |
+| 스냅샷 저장 실패 | 실패한 로드맵의 퀘스트 쓰기와 이벤트 선점이 취소되고 다음 후보는 정상 완료됩니다. |
+| 재시도와 만료 기준 | 같은 기준 시각으로 두 번 복구해도 재시도 횟수는 한 번 증가합니다. |
+| 기존 정책 확인 | [자가진단만 있는 축의 완료율](https://github.com/myith-sw/myith-core/commit/f2dbf1b)과 [동일 레벨 해금](https://github.com/myith-sw/myith-core/commit/074a211)에 맞춰 오래된 테스트 기대값을 갱신했습니다. |
+
+[트랜잭션 테스트](src/test/java/com/myith/core/application/roadmap/WorkerEventTransactionTest.java)는 실제 JPA 조회, 잠금, 로드맵 조립과 상태 저장을 실행합니다. 외부 역량 조회와 알림은 테스트 대역으로 대체하고 퀘스트 저장은 같은 DB의 검증용 테이블에 기록합니다. [메시지 테스트](src/test/java/com/myith/core/adapter/in/messaging/WorkerEventConsumerTest.java)는 잘못된 UUID, 숫자 범위, 중복 JSON 필드, 진행률 경로를 확인합니다. JPA 초기화 과정에서 발견한 소프트 삭제 쿼리 5곳의 시각 타입도 `Instant`로 맞췄습니다.
+
+## 병합 전 확인과 되돌리기
+
+- HTTP 경로, Worker 메시지 형식, 테이블 스키마를 유지합니다. Worker 소유 테이블에는 쓰지 않습니다. 사용자 요청이나 분석 데이터는 추가로 수집하지 않습니다.
+- DB 상태와 실시간 알림은 분리됩니다. 커밋 직후 서버가 종료되면 알림이 유실될 수 있습니다. SSE 연결과 AI 보완 결과 캐시가 서버 메모리에 있어 여러 인스턴스 사이의 알림 전달과 재시작 후 결과 보존은 별도 검증이 필요합니다.
+- 실제 RabbitMQ 전달, 여러 서버에 연결된 브라우저, 운영 처리량은 측정하지 않았습니다. 테스트 결과는 처리 횟수와 저장 일관성을 보여줍니다.
+- 검토 단계에서는 `main`으로 돌아가면 됩니다. 배포 후 복구할 경우 소비와 스케줄러를 잠시 멈추고 진행 중 트랜잭션을 마친 뒤 이전 버전으로 교체합니다. 처리 기록을 삭제할 필요가 없습니다. PR은 테스트만 수행하고 `main`에 병합하면 기존 배포 워크플로가 실행될 수 있습니다.
