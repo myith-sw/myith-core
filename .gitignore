@@ -32,3 +32,15 @@ Thumbs.db
 # Logs
 *.log
 logs/
+.env.*
+!.env.example
+!.env.sample
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+.aws/
+src/main/resources/application-local.y*ml
+src/main/resources/application-secret.y*ml
