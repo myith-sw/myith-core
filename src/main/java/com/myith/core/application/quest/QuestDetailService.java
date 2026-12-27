@@ -28,6 +28,7 @@ public class QuestDetailService {
     private final RoadmapRepository roadmapRepository;
     private final StarRecordRepository starRecordRepository;
     private final OutboxRepository outboxRepository;
+    private final StarEnhancementReview review;
     private final SnapshotService snapshotService;
     private final NcsReadRepository ncsReadRepository;
     private final JobProfileReadRepository jobProfileReadRepository;
@@ -41,6 +42,7 @@ public class QuestDetailService {
                               RoadmapRepository roadmapRepository,
                               StarRecordRepository starRecordRepository,
                               OutboxRepository outboxRepository,
+                              StarEnhancementReview review,
                               SnapshotService snapshotService,
                               NcsReadRepository ncsReadRepository,
                               JobProfileReadRepository jobProfileReadRepository,
@@ -53,6 +55,7 @@ public class QuestDetailService {
         this.roadmapRepository = roadmapRepository;
         this.starRecordRepository = starRecordRepository;
         this.outboxRepository = outboxRepository;
+        this.review = review;
         this.snapshotService = snapshotService;
         this.ncsReadRepository = ncsReadRepository;
         this.jobProfileReadRepository = jobProfileReadRepository;
@@ -95,9 +98,10 @@ public class QuestDetailService {
         }
 
         // STAR 조회
-        StarDto star = starRecordRepository.findByQuestId(questId)
-                .map(r -> new StarDto(r.getSituation(), r.getTask(), r.getAction(), r.getResult()))
-                .orElse(null);
+        StarRecord record = starRecordRepository.findByQuestId(questId).orElse(null);
+        String starVersion = review.savedVersion(userId, questId, record);
+        StarDto star = record == null ? null
+                : new StarDto(record.getSituation(), record.getTask(), record.getAction(), record.getResult());
 
         // axisCode -> axisName 매핑
         String axisName = resolveAxisName(roadmap.getJobCode(), roadmap.getProfileVersion(), quest.getAxisCode());
@@ -117,7 +121,7 @@ public class QuestDetailService {
                 quest.getStatus().toApiName(), quest.getSource().name(),
                 quest.getOrderInLevel(), quest.getVersion(),
                 ncsUnit, certifications, moreCertificationCount,
-                quest.getCompletionCriteria(), guidance, star, updatedAt);
+                quest.getCompletionCriteria(), guidance, star, updatedAt, starVersion);
     }
 
     /**
@@ -131,7 +135,8 @@ public class QuestDetailService {
     @Transactional
     public ToggleResult toggleComplete(Long userId, Long questId, boolean completed,
                                        StarDto star) {
-        Quest initialQuest = questRepository.findById(questId)
+        Quest initialQuest = (star == null ? questRepository.findById(questId)
+                : questRepository.findByIdForStarUpdate(questId))
                 .orElseThrow(() -> new QuestManageService.QuestNotFoundException(questId));
 
         Roadmap roadmap = roadmapRepository.findById(initialQuest.getRoadmapId())
@@ -145,8 +150,8 @@ public class QuestDetailService {
         // star가 함께 왔으면 같은 트랜잭션에서 STAR 저장 먼저 처리
         Quest quest;
         if (star != null) {
-            saveStar(userId, questId, star.situation(), star.task(), star.action(), star.result());
-            // saveStar가 version을 올릴 수 있으므로 최신 퀘스트를 다시 읽는다
+            writeStar(userId, initialQuest, starRecordRepository.findByQuestId(questId).orElse(null), star);
+            // STAR 저장이 version을 올릴 수 있으므로 최신 퀘스트를 다시 읽는다
             quest = questRepository.findById(questId)
                     .orElseThrow(() -> new QuestManageService.QuestNotFoundException(questId));
         } else {
@@ -338,18 +343,46 @@ public class QuestDetailService {
     @Transactional
     public SaveStarResult saveStar(Long userId, Long questId,
                                    String situation, String task, String action, String result) {
-        Quest quest = questRepository.findById(questId)
-                .orElseThrow(() -> new QuestManageService.QuestNotFoundException(questId));
+        Quest quest = lockForStar(userId, questId);
+        return writeStar(userId, quest, starRecordRepository.findByQuestId(questId).orElse(null),
+                new StarDto(situation, task, action, result));
+    }
 
+    @Transactional
+    public SaveStarResult applyEnhancement(Long userId, Long questId, UUID requestId,
+                                            String baseVersion, StarDto current, StarDto reviewed) {
+        var request = outboxRepository.findOwnedEnhancement(requestId, userId)
+                .filter(r -> r.questId().equals(questId))
+                .orElseThrow(() -> new QuestManageService.QuestNotFoundException(questId));
+        Quest quest = lockForStar(userId, questId);
+        if (!quest.getRoadmapId().equals(request.roadmapId())) {
+            throw new QuestManageService.QuestNotFoundException(questId);
+        }
+        StarRecord existing = starRecordRepository.findByQuestId(questId).orElse(null);
+        String saved = review.savedVersion(userId, questId, existing);
+        review.checkVersion(baseVersion, review.baseVersion(saved, requestId, current));
+        review.verifyProposal(requestId, userId, questId, quest.getRoadmapId(), reviewed);
+        return writeStar(userId, quest, existing, reviewed);
+    }
+
+    private Quest lockForStar(Long userId, Long questId) {
+        Quest quest = questRepository.findByIdForStarUpdate(questId)
+                .orElseThrow(() -> new QuestManageService.QuestNotFoundException(questId));
         Roadmap roadmap = roadmapRepository.findById(quest.getRoadmapId())
                 .orElseThrow(() -> new RoadmapQueryService.RoadmapNotFoundException(quest.getRoadmapId()));
         RoadmapQueryService.validateOwnership(roadmap, userId);
-
         if (quest.getStatus() == QuestStatus.LOCKED) {
             throw new QuestManageService.QuestLockedException(questId);
         }
+        return quest;
+    }
 
-        StarRecord existing = starRecordRepository.findByQuestId(questId).orElse(null);
+    private SaveStarResult writeStar(Long userId, Quest quest, StarRecord existing, StarDto input) {
+        Long questId = quest.getId();
+        String situation = input.situation(), task = input.task(), action = input.action(), result = input.result();
+        if (existing != null && !userId.equals(existing.getUserId())) {
+            throw new QuestManageService.QuestNotFoundException(questId);
+        }
         if (existing != null) {
             // 조치 d: 중복 저장 스킵 — 4필드가 동일하면 star_record 쓰기를 건너뛴다
             if (!starFieldsMatch(existing, situation, task, action, result)) {
@@ -392,9 +425,8 @@ public class QuestDetailService {
 
     // STAR AI 보완 요청 -> Outbox 발행 -> 202
     @Transactional
-    public UUID requestAiEnhancement(Long userId, Long questId,
-                                      String situation, String task, String action, String result,
-                                      String locale, String style) {
+    public EnhancementRequest requestAiEnhancement(Long userId, Long questId, StarDto input,
+                                                    String locale, String style, String expectedStarVersion) {
         Quest quest = questRepository.findById(questId)
                 .orElseThrow(() -> new QuestManageService.QuestNotFoundException(questId));
 
@@ -407,6 +439,13 @@ public class QuestDetailService {
         }
 
         UUID eventId = UUID.randomUUID();
+        String baseVersion = null;
+        if (expectedStarVersion != null) {
+            var saved = starRecordRepository.findByQuestId(questId).orElse(null);
+            String version = review.savedVersion(userId, questId, saved);
+            review.checkVersion(expectedStarVersion, version);
+            baseVersion = review.baseVersion(version, eventId, input);
+        }
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("requestId", eventId.toString());
         payload.put("questId", questId);
@@ -414,10 +453,10 @@ public class QuestDetailService {
         payload.put("userId", userId);
         payload.put("skillCode", quest.getSkillCode());
         payload.put("star", Map.of(
-                "situation", situation != null ? situation : "",
-                "task", task != null ? task : "",
-                "action", action != null ? action : "",
-                "result", result != null ? result : ""
+                "situation", Objects.toString(input.situation(), ""),
+                "task", Objects.toString(input.task(), ""),
+                "action", Objects.toString(input.action(), ""),
+                "result", Objects.toString(input.result(), "")
         ));
         if (locale != null) payload.put("locale", locale);
         if (style != null) payload.put("style", style);
@@ -428,7 +467,7 @@ public class QuestDetailService {
         } catch (JsonProcessingException e) {
             throw new RuntimeException("Failed to serialize AI enhancement payload", e);
         }
-        return eventId;
+        return new EnhancementRequest(eventId, baseVersion);
     }
 
     /**
@@ -503,10 +542,12 @@ public class QuestDetailService {
                                  NcsUnitDto ncsUnit, List<CertDto> certifications,
                                  int moreCertificationCount,
                                  String completionCriteria, String guidance,
-                                 StarDto star, String updatedAt) {}
+                                 StarDto star, String updatedAt, String starVersion) {}
     public record NcsUnitDto(String code, String name, String description) {}
     public record CertDto(String name) {}
     public record StarDto(String situation, String task, String action, String result) {}
+
+    public record EnhancementRequest(UUID id, String baseVersion) {}
 
     public record SaveStarResult(String status, long version) {}
 

@@ -63,7 +63,7 @@ public class AiEnhancementController {
                       COMPLETED이면서 enhancedStar가 null일 수 있습니다(사실검증 가드). 이때 feedback과 resumeDraft는 정상입니다.
                     - feedback: 항목별 개선 힌트 목록입니다. 빈 배열이면 힌트 섹션을 숨기세요.
                     - resumeDraft: 자기소개서 초안 영역에 표시합니다.
-                    서버는 원문을 수정하지 않습니다. 사용자가 '적용'을 누르면 프론트가 textarea를 채운 뒤 PUT /api/quests/{questId}/star로 저장하세요.
+                    조회는 원문을 수정하지 않습니다. 보완 요청 때 baseVersion을 받았다면 사용자가 확인한 뒤 해당 요청의 /apply로 저장하세요.
 
                     FAILED 시에도 enhancedStar(에러 안내 문구)와 feedback(빈 배열)을 포함합니다.
                     프론트는 enhancedStar를 null 체크 없이 렌더링할 수 있습니다.
@@ -193,7 +193,7 @@ public class AiEnhancementController {
     }
 
     /** "aie_" 접두어가 있으면 벗겨 순수 UUID로 만든다. 저장 키와 형식을 맞춘다. */
-    private static UUID normalizeRequestId(String raw) {
+    static UUID normalizeRequestId(String raw) {
         String s = raw.startsWith("aie_") ? raw.substring(4) : raw;
         UUID id = UUID.fromString(s);
         if (!id.toString().equalsIgnoreCase(s)) throw new IllegalArgumentException("Invalid request ID");

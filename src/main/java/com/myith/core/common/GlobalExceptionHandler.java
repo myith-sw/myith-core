@@ -6,6 +6,7 @@ import com.myith.core.application.auth.UserService;
 import com.myith.core.application.roadmap.JobQueryService;
 import com.myith.core.application.export.ExportService;
 import com.myith.core.application.quest.QuestManageService;
+import com.myith.core.application.quest.StarEnhancementReview;
 import com.myith.core.application.roadmap.RoadmapCreateService;
 import com.myith.core.application.roadmap.RoadmapQueryService;
 import com.myith.core.application.upload.UploadService;
@@ -113,6 +114,12 @@ public class GlobalExceptionHandler {
     public ResponseEntity<ErrorResponse> handleQuestLocked(QuestManageService.QuestLockedException e) {
         return ResponseEntity.status(HttpStatus.CONFLICT)
                 .body(ErrorResponse.of("QUEST_LOCKED", "선행 퀘스트를 먼저 완료해주세요.", requestId()));
+    }
+
+    @ExceptionHandler(StarEnhancementReview.Conflict.class)
+    public ResponseEntity<ErrorResponse> handleStarConflict(StarEnhancementReview.Conflict e) {
+        return ResponseEntity.status(HttpStatus.CONFLICT)
+                .body(ErrorResponse.of(e.code, e.getMessage(), requestId()));
     }
 
     @ExceptionHandler(QuestManageService.OptimisticLockConflictException.class)

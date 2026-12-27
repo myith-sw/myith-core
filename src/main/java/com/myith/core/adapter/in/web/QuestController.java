@@ -1,5 +1,6 @@
 package com.myith.core.adapter.in.web;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.myith.core.application.quest.QuestDetailService;
 import com.myith.core.application.quest.QuestWriteFacade;
 import com.myith.core.common.ApiResponse;
@@ -14,6 +15,7 @@ import io.swagger.v3.oas.annotations.responses.ApiResponses;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -45,7 +47,7 @@ public class QuestController {
                     화면 4-2(퀘스트 상세 + STAR)에서 호출합니다.
                     ncsUnit은 source가 CUSTOM이면 null입니다. null인 경우 'NCS 근거' 섹션 자체를 숨기세요.
                     certifications는 unit_type '필수' 우선·가나다순 정렬, 최대 5개(설정값)까지 반환합니다. 잘린 개수는 moreCertificationCount로 내려옵니다. 빈 배열이면 '해당 없음'을 표시하세요.
-                    star가 null이면 STAR 입력칸을 빈 값으로 초기화하세요."""
+                    star가 null이면 STAR 입력칸을 빈 값으로 초기화하세요. starVersion은 첫 저장 전에도 반환하며 보완 요청 시 함께 전달합니다."""
     )
     @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", description = "조회 성공",
             content = @Content(mediaType = "application/json",
@@ -74,6 +76,7 @@ public class QuestController {
                                 ],
                                 "moreCertificationCount": 3,
                                 "star": null,
+                                "starVersion": "rgNnj2vuMp0ch_OXrRvV_7HsWnB99vHUQc1y2P-8d9I",
                                 "starSource": null,
                                 "updatedAt": "2026-07-24T03:00:00Z"
                               }
@@ -98,7 +101,7 @@ public class QuestController {
                 dto.star() != null
                         ? new StarResponse(dto.star().situation(), dto.star().task(), dto.star().action(), dto.star().result())
                         : null,
-                null, dto.updatedAt()
+                null, dto.updatedAt(), dto.starVersion()
         );
         return ResponseEntity.ok(ApiResponse.of(response));
     }
@@ -115,7 +118,8 @@ public class QuestController {
                     ⚠️ Deprecated — PATCH /complete 의 star 필드로 대체되었습니다.
                     웹 프론트 호환을 위해 라우팅만 유지합니다.
                     PATCH /complete 와 동시에 호출해도 안전합니다. 서버가 직렬화·재시도로 처리합니다.
-                    source·aiEnhancementId 는 현재 저장되지 않는 참고용 필드입니다."""
+                    source와 aiEnhancementId는 현재 저장되지 않는 참고용 필드입니다. 이 경로는 보완 요청 이후 원문 변경을 검사하지 않습니다.
+                    검토한 보완안을 그대로 적용할 때는 해당 요청의 /apply를 사용하세요."""
     )
     @ApiResponses({
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", description = "저장 성공",
@@ -294,7 +298,7 @@ public class QuestController {
             description = """
                     화면 4-2(STAR 입력 탭)의 'AI 보완 요청' 버튼 탭 시 호출합니다.
                     STAR 원문을 AI에 전달해 보완 제안·항목별 피드백·자기소개서 초안을 받습니다.
-                    서버는 원문을 직접 수정하지 않습니다. 사용자가 '적용'을 누르면 프론트가 textarea를 채운 뒤 PUT /star로 저장하세요.
+                    저장본과 비교하려면 상세 조회의 starVersion을 expectedStarVersion으로 보내세요. 응답의 baseVersion은 적용 시 필요합니다.
                     202 수신 후 GET /api/ai-enhancements/{requestId}를 1~2초 간격으로 폴링하여 결과를 확인하세요.
                     서버가 60초 경과 시 FAILED(errorCode: AI_TIMEOUT)를 반환합니다.
                     클라이언트는 별도 타임아웃 없이 COMPLETED 또는 FAILED가 올 때까지 폴링하세요."""
@@ -305,10 +309,11 @@ public class QuestController {
                             examples = @ExampleObject(value = """
                                     {
                                       "data": {
-                                        "requestId": "aie_01J3ABC"
+                                        "requestId": "aie_550e8400-e29b-41d4-a716-446655440000",
+                                        "baseVersion": "5Pr2HjUwr5D79xQGvMSv0wyUTdCAKRhO6LY_qwFUsfY"
                                       }
                                     }"""))),
-            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "409", description = "QUEST_LOCKED",
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "409", description = "QUEST_LOCKED / STAR_CHANGED",
                     content = @Content(mediaType = "application/json",
                             examples = @ExampleObject(value = """
                                     {
@@ -344,13 +349,30 @@ public class QuestController {
             @AuthenticationPrincipal Long userId,
             @PathVariable String questId,
             @Valid @RequestBody AiEnhancementRequest request) {
-        UUID requestId = questDetailService.requestAiEnhancement(
-                userId, IdCodec.decode(questId),
-                request.star().situation(), request.star().task(),
-                request.star().action(), request.star().result(),
-                request.locale(), request.style());
+        var accepted = questDetailService.requestAiEnhancement(
+                userId, IdCodec.decode(questId), request.star().toDto(),
+                request.locale(), request.style(), request.expectedStarVersion());
         return ResponseEntity.status(HttpStatus.ACCEPTED)
-                .body(ApiResponse.of(new AiEnhancementAcceptedResponse("aie_" + requestId)));
+                .body(ApiResponse.of(new AiEnhancementAcceptedResponse("aie_" + accepted.id(), accepted.baseVersion())));
+    }
+
+    @Operation(summary = "검토한 STAR 보완안 적용", description = """
+            사용자가 제안을 확인한 뒤 호출합니다. 현재 편집 내용, 요청 당시의 저장본, 검토한 제안이 모두 일치해야 저장합니다.
+            409이면 편집 중인 원문을 유지하고 상세와 보완 결과를 다시 확인하세요. 자동으로 다시 저장하지 마세요.""")
+    @ApiResponses({
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", description = "적용 성공. 다음 요청 전에 상세를 다시 조회하세요."),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "404", description = "현재 계정과 퀘스트에 해당하는 보완 요청이 없습니다."),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "409", description = "STAR_CHANGED / PROPOSAL_UNAVAILABLE / QUEST_LOCKED"),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "422", description = "버전, 원문 또는 제안의 입력 형식을 확인하세요.")
+    })
+    @PostMapping("/{questId}/ai-enhancements/{requestId}/apply")
+    public ResponseEntity<ApiResponse<ApplyEnhancementResponse>> applyEnhancement(
+            @AuthenticationPrincipal Long userId, @PathVariable String questId, @PathVariable String requestId,
+            @Valid @RequestBody ApplyEnhancementRequest request) {
+        UUID id = AiEnhancementController.normalizeRequestId(requestId);
+        var saved = questDetailService.applyEnhancement(userId, IdCodec.decode(questId), id,
+                request.baseVersion(), request.currentStar().toDto(), request.reviewedStar().toDto());
+        return ResponseEntity.ok(ApiResponse.of(new ApplyEnhancementResponse(questId, saved.status())));
     }
 
     // ── Request / Response DTOs ──
@@ -391,7 +413,8 @@ public class QuestController {
             @Schema(description = "상한(기본 5개)을 초과해 잘린 자격 수. 0이면 전부 표시된 것. '외 N개'로 표기하세요", example = "3") int moreCertificationCount,
             @Schema(description = "화면 4-2 STAR 입력칸 4개의 초기값입니다. null이면 빈 값으로 초기화하세요", nullable = true) StarResponse star,
             @Schema(description = "STAR 출처. manual 또는 ai-assisted", nullable = true) String starSource,
-            @Schema(description = "최근 수정일", example = "2026-07-24T03:00:00Z") String updatedAt
+            @Schema(description = "최근 수정일", example = "2026-07-24T03:00:00Z") String updatedAt,
+            @Schema(description = "STAR 저장본을 구분하는 값. 보완 요청의 expectedStarVersion에 그대로 전달합니다.") String starVersion
     ) {}
 
     @Schema(name = "NcsUnitResponse")
@@ -432,7 +455,11 @@ public class QuestController {
             @Size(max = 2000) String action,
             @Schema(description = "결과(R)", example = "평균 응답 시간이 200ms로 감소했다.")
             @Size(max = 2000) String result
-    ) {}
+    ) {
+        QuestDetailService.StarDto toDto() {
+            return new QuestDetailService.StarDto(situation, task, action, result);
+        }
+    }
 
     @Schema(name = "SaveStarResponse")
     record SaveStarResponse(
@@ -502,13 +529,25 @@ public class QuestController {
 
     @Schema(name = "AiEnhancementRequest")
     record AiEnhancementRequest(
-            @Valid @Schema(description = "AI 보완을 요청할 STAR 원문입니다. 각 필드 최대 2000자") StarInput star,
+            @NotNull @Valid @Schema(description = "AI 보완을 요청할 STAR 원문입니다. 각 필드 최대 2000자") StarInput star,
             @Schema(description = "결과물 언어 로케일입니다", example = "ko-KR") @Size(max = 32) String locale,
-            @Schema(description = "자기소개서 초안 문체 스타일입니다", example = "concise-professional") @Size(max = 100) String style
+            @Schema(description = "자기소개서 초안 문체 스타일입니다", example = "concise-professional") @Size(max = 100) String style,
+            @Schema(description = "상세 조회의 starVersion. 생략 시 기존과 같이 제안 조회만 가능합니다.")
+            @Pattern(regexp = "[A-Za-z0-9_-]{43}") String expectedStarVersion
     ) {}
 
     @Schema(name = "AiEnhancementAcceptedResponse")
     record AiEnhancementAcceptedResponse(
-            @Schema(description = "AI 보완 요청 ID. 폴링에 사용", example = "aie_01J3ABC") String requestId
+            @Schema(description = "AI 보완 요청 ID. 폴링에 사용") String requestId,
+            @JsonInclude(JsonInclude.Include.NON_NULL)
+            @Schema(description = "저장본과 입력에 연결된 적용용 버전값") String baseVersion
     ) {}
+
+    record ApplyEnhancementRequest(
+            @NotNull @Pattern(regexp = "[A-Za-z0-9_-]{43}") String baseVersion,
+            @NotNull @Valid @Schema(description = "적용 직전 입력창의 내용") StarInput currentStar,
+            @NotNull @Valid @Schema(description = "검토한 Worker의 enhancedStar 원문") StarInput reviewedStar
+    ) {}
+
+    record ApplyEnhancementResponse(String questId, String status) {}
 }
