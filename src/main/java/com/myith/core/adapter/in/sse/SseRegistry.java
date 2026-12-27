@@ -24,9 +24,9 @@ public class SseRegistry {
 
     public SseEmitter register(Long roadmapId) {
         SseEmitter emitter = new SseEmitter(SSE_TIMEOUT);
-        emitter.onCompletion(() -> emitters.remove(roadmapId));
-        emitter.onTimeout(() -> emitters.remove(roadmapId));
-        emitter.onError(e -> emitters.remove(roadmapId));
+        emitter.onCompletion(() -> emitters.remove(roadmapId, emitter));
+        emitter.onTimeout(() -> emitters.remove(roadmapId, emitter));
+        emitter.onError(e -> emitters.remove(roadmapId, emitter));
         SseEmitter old = emitters.put(roadmapId, emitter);
         if (old != null) {
             try { old.complete(); } catch (Exception ignored) {}
@@ -39,8 +39,8 @@ public class SseRegistry {
         if (emitter == null) return;
         try {
             emitter.send(SseEmitter.event().name(eventName).data(data));
-        } catch (IOException e) {
-            emitters.remove(roadmapId);
+        } catch (IOException | IllegalStateException e) {
+            emitters.remove(roadmapId, emitter);
             log.debug("SSE send failed for roadmap {}, removing emitter", roadmapId);
         }
     }
@@ -60,8 +60,8 @@ public class SseRegistry {
         emitters.forEach((roadmapId, emitter) -> {
             try {
                 emitter.send(SseEmitter.event().comment("ping"));
-            } catch (IOException e) {
-                emitters.remove(roadmapId);
+            } catch (IOException | IllegalStateException e) {
+                emitters.remove(roadmapId, emitter);
             }
         });
     }

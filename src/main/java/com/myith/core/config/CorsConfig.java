@@ -18,9 +18,11 @@ public class CorsConfig {
 
         CorsConfiguration config = new CorsConfiguration();
         config.setAllowedOrigins(allowedOrigins);
-        config.setAllowedOriginPatterns(List.of("https://myith-frontend-*.vercel.app"));
+        if (allowedOrigins.stream().anyMatch(origin -> origin.contains("*"))) {
+            throw new IllegalArgumentException("CORS requires exact origins");
+        }
         config.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
-        config.setAllowedHeaders(List.of("Authorization", "Content-Type", "X-Request-Id"));
+        config.setAllowedHeaders(List.of("Authorization", "Content-Type", "X-Request-Id", "X-Trace-Id"));
         config.setExposedHeaders(List.of("Content-Disposition", "X-Trace-Id"));
         config.setAllowCredentials(false);
         config.setMaxAge(3600L);

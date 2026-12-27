@@ -54,10 +54,10 @@ public class GoogleTokenVerifier {
         } catch (InvalidGoogleTokenException e) {
             throw e;
         } catch (GeneralSecurityException | IOException e) {
-            log.error("Google verification infrastructure error", e);
+            log.error("Google verification unavailable ({})", e.getClass().getSimpleName());
             throw new GoogleVerificationException("Google token verification failed", e);
         } catch (Exception e) {
-            log.warn("Malformed Google ID token", e);
+            log.warn("Malformed Google ID token");
             throw new InvalidGoogleTokenException("Invalid Google ID token");
         }
     }

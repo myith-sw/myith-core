@@ -44,7 +44,8 @@ public class SnapshotService {
         List<Quest> quests = questRepository.findByRoadmapId(roadmapId);
 
         // 현재 max_stage 조회
-        String currentMaxStage = snapshotRepository.findByRoadmapId(roadmapId)
+        var current = snapshotRepository.findByRoadmapId(roadmapId);
+        String currentMaxStage = current
                 .map(DashboardSnapshotRepository.SnapshotData::maxStage)
                 .orElse(stagePolicy.initialStage());
 
@@ -59,7 +60,7 @@ public class SnapshotService {
         }
 
         // version은 기존 +1 또는 0
-        long nextVersion = snapshotRepository.findByRoadmapId(roadmapId)
+        long nextVersion = current
                 .map(s -> s.version() + 1)
                 .orElse(0L);
 

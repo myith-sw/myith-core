@@ -1,213 +1,166 @@
 package com.myith.core.adapter.in.messaging;
 
-import java.io.IOException;
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.ObjectReader;
 import com.myith.core.adapter.in.sse.SseRegistry;
-import com.myith.core.adapter.out.persistence.ProcessedEventJpaRepository;
-import com.myith.core.adapter.out.persistence.ProcessedEventJpaEntity;
-import com.myith.core.application.port.*;
-import com.myith.core.application.port.JobProfileReadRepository.JobProfileData;
-import com.myith.core.application.roadmap.RoadmapCreateService;
+import com.myith.core.application.port.AiEnhancementResultStore;
+import com.myith.core.application.roadmap.WorkerEventService;
 import com.myith.core.common.IdCodec;
-import com.myith.core.domain.roadmap.GenerationState;
-import com.myith.core.domain.roadmap.Roadmap;
+import com.myith.core.common.PayloadLimit;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.amqp.core.Message;
 import org.springframework.amqp.rabbit.annotation.RabbitListener;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
-import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.event.TransactionPhase;
+import org.springframework.transaction.event.TransactionalEventListener;
 
-import java.util.List;
+import java.io.IOException;
 import java.util.Map;
 import java.util.UUID;
 
-/**
- * Worker fanout exchange 소비자 (D-12).
- * 모든 Core 인스턴스가 모든 메시지를 받는다.
- * SSE 레지스트리에 연결이 있으면 전달, 없으면 무시.
- * 상태 변경 이벤트는 processed_event로 멱등 처리.
- */
+/** fanout 메시지의 형식을 확인하고 상태 변경 이벤트만 트랜잭션으로 보낸다. */
 @Component
 public class WorkerEventConsumer {
-
     private static final Logger log = LoggerFactory.getLogger(WorkerEventConsumer.class);
 
-    private final SseRegistry sseRegistry;
-    private final ProcessedEventJpaRepository processedEventRepository;
-    private final ObjectMapper objectMapper;
-    private final AiEnhancementResultStore aiEnhancementResultStore;
-    private final RoadmapRepository roadmapRepository;
-    private final JobProfileReadRepository jobProfileReadRepository;
-    private final DiagnosisRepository diagnosisRepository;
-    private final RoadmapCreateService roadmapCreateService;
+    private final SseRegistry sse;
+    private final WorkerEventService service;
+    private final ObjectReader reader;
+    private final AiEnhancementResultStore results;
+    private final int resultTtlMinutes;
 
-    public WorkerEventConsumer(SseRegistry sseRegistry,
-                               ProcessedEventJpaRepository processedEventRepository,
-                               ObjectMapper objectMapper,
-                               AiEnhancementResultStore aiEnhancementResultStore,
-                               RoadmapRepository roadmapRepository,
-                               JobProfileReadRepository jobProfileReadRepository,
-                               DiagnosisRepository diagnosisRepository,
-                               RoadmapCreateService roadmapCreateService) {
-        this.sseRegistry = sseRegistry;
-        this.processedEventRepository = processedEventRepository;
-        this.objectMapper = objectMapper;
-        this.aiEnhancementResultStore = aiEnhancementResultStore;
-        this.roadmapRepository = roadmapRepository;
-        this.jobProfileReadRepository = jobProfileReadRepository;
-        this.diagnosisRepository = diagnosisRepository;
-        this.roadmapCreateService = roadmapCreateService;
+    public WorkerEventConsumer(SseRegistry sse, WorkerEventService service, ObjectMapper mapper,
+                               AiEnhancementResultStore results,
+                               @Value("${policy.ai-enhancement.result-ttl-minutes}") int resultTtlMinutes) {
+        this.results = results;
+        this.resultTtlMinutes = resultTtlMinutes;
+        this.sse = sse;
+        this.service = service;
+        this.reader = mapper.readerFor(JsonNode.class)
+                .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+                .with(DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY);
     }
 
     @RabbitListener(queues = "#{instanceQueue.name}")
-    @Transactional
     public void handleWorkerEvent(Message message) {
-        String eventType = (String) message.getMessageProperties().getHeaders().get("eventType");
-        String eventIdStr = (String) message.getMessageProperties().getHeaders().get("eventId");
-
-        if (eventType == null || eventIdStr == null) {
-            log.warn("Worker event missing headers, skipping");
+        if (message.getBody().length > PayloadLimit.MAX_BYTES) {
+            log.warn("Skipping oversized worker event");
+            return;
+        }
+        var headers = message.getMessageProperties().getHeaders();
+        UUID id = uuid(headers.get("eventId"));
+        if (id == null || !(headers.get("eventType") instanceof String type)) {
+            log.warn("Skipping worker event with invalid headers");
             return;
         }
 
-        UUID eventId = UUID.fromString(eventIdStr);
-
-        // 멱등 처리: 이미 처리한 이벤트면 스킵
-        if (processedEventRepository.existsById(eventId)) {
-            log.debug("Event already processed: {}", eventId);
-            return;
-        }
-
+        JsonNode payload;
         try {
-            JsonNode payload = objectMapper.readTree(message.getBody());
-            Long roadmapId = payload.has("roadmapId") ? payload.get("roadmapId").asLong() : null;
-
-            switch (eventType) {
-                case "RoadmapGenerationProgress" -> handleProgress(roadmapId, payload);
-                case "CompetencyExtracted" -> handleCompetencyExtracted(eventId, roadmapId);
-                case "JobProfileBuilt" -> handleJobProfileBuilt(eventId, payload);
-                // LEGACY: Worker는 AiEnhancementCompleted로 대체 발행한다.
-                // 큐에 남은 구 메시지 소진용으로만 유지. 2026-08 이후 제거 가능.
-                case "StarFeedbackCompleted" -> handleStarFeedback(roadmapId, payload);
-                case "AiEnhancementCompleted" -> handleAiEnhancementCompleted(eventId, payload);
-                default -> log.debug("Unknown worker event type: {}", eventType);
+            payload = reader.readTree(message.getBody());
+        } catch (IOException error) {
+            log.warn("Skipping invalid worker event JSON, eventId={}", id);
+            return;
+        }
+        if (payload == null || !payload.isObject()) {
+            log.warn("Skipping non-object worker event, eventId={}", id);
+            return;
+        }
+        Long roadmapId = positiveId(payload.path("roadmapId"));
+        switch (type) {
+            case "RoadmapGenerationProgress" -> {
+                JsonNode percent = payload.path("percent");
+                String step = payload.path("step").textValue();
+                if (roadmapId == null || step == null || step.isBlank() || step.length() > 100
+                        || !percent.isIntegralNumber() || !percent.canConvertToInt()
+                        || percent.intValue() < 0 || percent.intValue() > 100) return;
+                if (sse.hasConnection(roadmapId)) {
+                    sse.send(roadmapId, "progress", Map.of("step", step, "percent", percent.intValue()));
+                }
             }
-        } catch (IOException e) {
-            log.error("Failed to parse worker event payload", e);
+            case "StarFeedbackCompleted" -> {
+                // 큐에 남은 이전 형식도 진행률과 같이 인스턴스별로 전달한다.
+                if (roadmapId != null && sse.hasConnection(roadmapId)) {
+                    sse.send(roadmapId, "starFeedback", payload.toString());
+                }
+            }
+            case "CompetencyExtracted" -> {
+                if (roadmapId == null) {
+                    log.warn("Skipping extraction with invalid roadmapId, eventId={}", id);
+                    return;
+                }
+                try {
+                    service.competencyExtracted(id, roadmapId);
+                } catch (RuntimeException error) {
+                    // 서비스 트랜잭션이 롤백된 뒤에만 예외를 흡수한다. 복구 스캔이 다시 시도한다.
+                    log.error("Assembly rolled back for roadmap {}, eventId={} ({})",
+                            roadmapId, id, error.getClass().getSimpleName());
+                }
+            }
+            case "JobProfileBuilt" -> {
+                String code = payload.path("jobCode").textValue();
+                if (code != null && !code.isBlank() && service.jobProfileBuilt(id)) {
+                    log.info("JobProfileBuilt received, eventId={}", id);
+                }
+            }
+            case "AiEnhancementCompleted" -> {
+                UUID request = uuid(payload.path("requestId").textValue());
+                if (request == null || (payload.hasNonNull("roadmapId") && roadmapId == null)) {
+                    log.warn("Skipping invalid enhancement identifiers, eventId={}", id);
+                    return;
+                }
+                service.enhancementCompleted(id, roadmapId, request.toString(), payload.toString());
+            }
+            default -> log.debug("Skipping unknown worker event, eventId={}", id);
         }
     }
 
-    private void handleProgress(Long roadmapId, JsonNode payload) {
-        if (roadmapId == null || !sseRegistry.hasConnection(roadmapId)) return;
-        sseRegistry.send(roadmapId, "progress", Map.of(
-                "step", payload.has("step") ? payload.get("step").asText() : "",
-                "percent", payload.has("percent") ? payload.get("percent").asInt() : 0
-        ));
+    @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
+    public void onGenerationFinished(WorkerEventService.GenerationFinished result) {
+        long id = result.roadmapId();
+        if (!sse.hasConnection(id)) return;
+        if (result.ready()) {
+            // Worker가 최종 진행률까지 발행하므로 완료 알림만 보낸다.
+            sse.send(id, "done", Map.of("roadmapId", IdCodec.encode(id, "rmp_")));
+        } else {
+            sse.send(id, "error", Map.of(
+                    "code", "GENERATION_FAILED", "message", "직무 프로필을 찾을 수 없습니다."));
+        }
+        sse.complete(id);
     }
 
-    /**
-     * CompetencyExtracted 수신 → 즉시 조립 (정상 경로).
-     * 현재 배포는 Core 인스턴스 1대이므로 동시 조립 충돌 없음.
-     * 다중 인스턴스로 전환하면 분산 락(ex. SELECT FOR UPDATE)이 필요하다.
-     * 조립 실패 시 ANALYZING을 유지해서 ConsistencyScheduler가 안전망으로 받는다.
-     */
-    private void handleCompetencyExtracted(UUID eventId, Long roadmapId) {
-        processedEventRepository.save(ProcessedEventJpaEntity.create(eventId));
-
-        if (roadmapId == null) {
-            log.warn("CompetencyExtracted missing roadmapId, eventId={}", eventId);
-            return;
+    @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
+    public void onEnhancementReceived(WorkerEventService.EnhancementReceived result) {
+        // 인메모리 캐시는 DB 롤백에 참여하지 않으므로 커밋이 끝난 뒤에 채운다.
+        results.save(result.requestId(), result.payload(), resultTtlMinutes);
+        if (result.roadmapId() != null && sse.hasConnection(result.roadmapId())) {
+            sse.send(result.roadmapId(), "aiEnhancementCompleted", Map.of("requestId", "aie_" + result.requestId()));
         }
+    }
 
-        Roadmap roadmap = roadmapRepository.findById(roadmapId).orElse(null);
-        if (roadmap == null) {
-            log.warn("CompetencyExtracted: roadmap {} not found", roadmapId);
-            return;
-        }
-
-        // 이미 READY/FAILED면 중복 조립 방지
-        if (roadmap.getGenerationState() != GenerationState.ANALYZING) {
-            log.info("CompetencyExtracted: roadmap {} already {}, skipping",
-                    roadmapId, roadmap.getGenerationState());
-            return;
-        }
-
-        // SSE 진행률
-        if (sseRegistry.hasConnection(roadmapId)) {
-            sseRegistry.send(roadmapId, "progress", Map.of("step", "분석 완료", "percent", 90));
-        }
-
-        // job_profile 조회
-        JobProfileData profile = jobProfileReadRepository
-                .findByJobCodeAndVersion(roadmap.getJobCode(), roadmap.getProfileVersion())
-                .orElse(null);
-
-        if (profile == null) {
-            log.error("CompetencyExtracted: job profile not found for roadmap {}", roadmapId);
-            roadmap.markFailed();
-            roadmapRepository.save(roadmap);
-            if (sseRegistry.hasConnection(roadmapId)) {
-                sseRegistry.send(roadmapId, "error", Map.of(
-                        "code", "GENERATION_FAILED", "message", "직무 프로필을 찾을 수 없습니다."));
-                sseRegistry.complete(roadmapId);
-            }
-            return;
-        }
-
-        // 자가진단 조회
-        List<RoadmapCreateService.AnswerDto> answers = diagnosisRepository
-                .findByRoadmapId(roadmapId).stream()
-                .map(d -> new RoadmapCreateService.AnswerDto(d.getSkillCode(), d.getMastery()))
-                .toList();
-
+    private static UUID uuid(Object value) {
+        if (!(value instanceof String text) || text.length() != 36) return null;
         try {
-            // 조립 (user_competency 반영은 assembleAndSnapshot 내부에서 수행)
-            roadmapCreateService.assembleAndSnapshot(roadmap, profile, answers);
-            log.info("CompetencyExtracted: roadmap {} assembled immediately", roadmapId);
-
-            // SSE done
-            if (sseRegistry.hasConnection(roadmapId)) {
-                sseRegistry.send(roadmapId, "done",
-                        Map.of("roadmapId", IdCodec.encode(roadmapId, "rmp_")));
-                sseRegistry.complete(roadmapId);
-            }
-        } catch (Exception e) {
-            // 조립 실패 → ANALYZING 유지. ConsistencyScheduler가 안전망으로 재시도.
-            log.error("CompetencyExtracted: assembly failed for roadmap {}, leaving ANALYZING for scheduler",
-                    roadmapId, e);
+            UUID id = UUID.fromString(text);
+            return id.toString().equalsIgnoreCase(text) ? id : null;
+        } catch (IllegalArgumentException ignored) {
+            return null;
         }
     }
 
-    private void handleJobProfileBuilt(UUID eventId, JsonNode payload) {
-        processedEventRepository.save(ProcessedEventJpaEntity.create(eventId));
-        log.info("JobProfileBuilt received: {}", payload.has("jobCode") ? payload.get("jobCode").asText() : "unknown");
-    }
-
-    private void handleStarFeedback(Long roadmapId, JsonNode payload) {
-        // 피드백 결과를 저장하지 않음 (F-8 스펙). SSE로 전달만.
-        if (roadmapId != null && sseRegistry.hasConnection(roadmapId)) {
-            sseRegistry.send(roadmapId, "starFeedback", payload.toString());
+    private static Long positiveId(JsonNode value) {
+        if (value.isIntegralNumber() && value.canConvertToLong()) {
+            return value.longValue() > 0 ? value.longValue() : null;
         }
-    }
-
-    private void handleAiEnhancementCompleted(UUID eventId, JsonNode payload) {
-        processedEventRepository.save(ProcessedEventJpaEntity.create(eventId));
-
-        String requestId = payload.has("requestId") ? payload.get("requestId").asText() : null;
-        if (requestId == null) {
-            log.warn("AiEnhancementCompleted missing requestId");
-            return;
-        }
-
-        aiEnhancementResultStore.save(requestId, payload.toString(), 30);
-        log.info("AiEnhancementCompleted stored for requestId={}", requestId);
-
-        // SSE 알림
-        Long roadmapId = payload.has("roadmapId") ? payload.get("roadmapId").asLong() : null;
-        if (roadmapId != null && sseRegistry.hasConnection(roadmapId)) {
-            sseRegistry.send(roadmapId, "aiEnhancementCompleted", Map.of("requestId", "aie_" + requestId));
+        // 기존 Worker가 보낸 숫자 문자열도 허용하되 실수, 음수, 범위 초과는 거른다.
+        if (!value.isTextual() || !value.textValue().matches("[1-9][0-9]{0,18}")) return null;
+        try {
+            return Long.valueOf(value.textValue());
+        } catch (NumberFormatException ignored) {
+            return null;
         }
     }
 }

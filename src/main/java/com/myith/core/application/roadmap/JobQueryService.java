@@ -42,6 +42,16 @@ public class JobQueryService {
     public List<CategoryDto> getJobList() {
         List<JobData> jobs = jobRepository.findAllOrderByCategoryAndName();
 
+        if (jobs.isEmpty()) return List.of();
+        List<String> codes = jobs.stream().map(JobData::jobCode).distinct().toList();
+        Map<String, String> axesByCode = jobProfileRepository.findLatestAxes(codes);
+        List<String> missing = codes.stream().filter(code -> !axesByCode.containsKey(code)).toList();
+        if (!missing.isEmpty()) {
+            Set<String> requested = outboxRepository.recentAggregateIds(
+                    missing, "JobProfileBuildRequested", Instant.now().minusSeconds(3600));
+            missing.stream().filter(code -> !requested.contains(code)).forEach(this::publishJobProfileBuild);
+        }
+
         Map<String, List<JobData>> grouped = jobs.stream()
                 .collect(Collectors.groupingBy(JobData::categoryCode, LinkedHashMap::new, Collectors.toList()));
 
@@ -51,12 +61,9 @@ public class JobQueryService {
             String categoryName = categoryJobs.getFirst().categoryName();
 
             List<JobDto> jobDtos = categoryJobs.stream().map(job -> {
-                Optional<JobProfileData> profile = jobProfileRepository.findLatestByJobCode(job.jobCode());
-                List<String> keywords = profile.map(p -> extractKeywords(p.axes())).orElse(Collections.emptyList());
-                boolean available = profile.isPresent();
-                if (!available) {
-                    publishJobProfileBuildIfNeeded(job.jobCode());
-                }
+                String axes = axesByCode.get(job.jobCode());
+                boolean available = axes != null;
+                List<String> keywords = available ? extractKeywords(axes) : List.of();
                 return new JobDto(job.jobCode(), job.jobName(), job.tagline(), keywords, available);
             }).toList();
 
@@ -94,12 +101,7 @@ public class JobQueryService {
         }
     }
 
-    private void publishJobProfileBuildIfNeeded(String jobCode) {
-        Instant oneHourAgo = Instant.now().minusSeconds(3600);
-        if (outboxRepository.existsRecentEvent(jobCode, "JobProfileBuildRequested", oneHourAgo)) {
-            return;
-        }
-
+    private void publishJobProfileBuild(String jobCode) {
         UUID eventId = UUID.randomUUID();
         Map<String, Object> payload = Map.of("jobCode", jobCode);
         try {

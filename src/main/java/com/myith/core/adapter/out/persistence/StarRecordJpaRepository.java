@@ -12,6 +12,8 @@ public interface StarRecordJpaRepository extends JpaRepository<StarRecordJpaEnti
 
     Optional<StarRecordJpaEntity> findByQuestIdAndDeletedAtIsNull(Long questId);
 
+    List<StarRecordJpaEntity> findByUserIdAndQuestIdInAndDeletedAtIsNull(Long userId, List<Long> questIds);
+
     @Query("""
         SELECT s FROM StarRecordJpaEntity s
         WHERE s.userId = :userId AND s.deletedAt IS NULL
@@ -26,6 +28,6 @@ public interface StarRecordJpaRepository extends JpaRepository<StarRecordJpaEnti
             org.springframework.data.domain.Pageable pageable);
 
     @Modifying
-    @Query("UPDATE StarRecordJpaEntity s SET s.deletedAt = CURRENT_TIMESTAMP WHERE s.userId = :userId AND s.deletedAt IS NULL")
+    @Query("UPDATE StarRecordJpaEntity s SET s.deletedAt = CAST(CURRENT_TIMESTAMP AS Instant) WHERE s.userId = :userId AND s.deletedAt IS NULL")
     void softDeleteByUserId(@Param("userId") Long userId);
 }

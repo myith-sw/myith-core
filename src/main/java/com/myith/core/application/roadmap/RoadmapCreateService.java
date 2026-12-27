@@ -3,6 +3,7 @@ package com.myith.core.application.roadmap;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.myith.core.application.port.*;
+import com.myith.core.application.upload.PortfolioKey;
 import com.myith.core.application.port.JobProfileReadRepository.JobProfileData;
 import com.myith.core.domain.roadmap.MasteryMerger.CompetencyEntry;
 import com.myith.core.domain.character.Character;
@@ -75,6 +76,13 @@ public class RoadmapCreateService {
             throw new ExperiencesLimitExceededException(maxExperiences);
         }
 
+        // 사용자별 파일 경로는 기존 로드맵이나 발행 대기열을 변경하기 전에 확인한다.
+        if (cmd.experiences() != null) {
+            for (ExperienceDto experience : cmd.experiences()) {
+                PortfolioKey.requireOwner(userId, experience.fileKey());
+            }
+        }
+
         // 1. job_profile 조회
         JobProfileData profile = jobProfileRepository
                 .findByJobCodeAndVersion(cmd.jobCode(), cmd.profileVersion())
@@ -132,6 +140,13 @@ public class RoadmapCreateService {
      */
     public void assembleAndSnapshot(Roadmap roadmap, JobProfileData profile,
                                     List<AnswerDto> answers) {
+        assembleAndSnapshot(roadmap, profile, answers,
+                userCompetencyReadRepository.findByRoadmapId(roadmap.getId()));
+    }
+
+    // 비동기 조립에서는 대기 여부를 결정할 때 이미 읽은 역량을 그대로 사용한다.
+    void assembleAndSnapshot(Roadmap roadmap, JobProfileData profile, List<AnswerDto> answers,
+                             Map<String, CompetencyEntry> aiAssessment) {
         ProfileDataParser parser = new ProfileDataParser(objectMapper);
         ProfileData profileData = parser.parse(
                 profile.skills(), profile.levels(), profile.prerequisites(),
@@ -143,8 +158,7 @@ public class RoadmapCreateService {
             selfAssessment.put(a.skillCode(), a.mastery());
         }
 
-        // user_competency 조회 (비어있으면 null 전달 -> 자가진단만 사용)
-        Map<String, CompetencyEntry> aiAssessment = userCompetencyReadRepository.findByRoadmapId(roadmap.getId());
+        // 비어 있으면 자가진단만 사용한다.
         Map<String, CompetencyEntry> aiParam = aiAssessment.isEmpty() ? null : aiAssessment;
 
         List<Quest> quests = RoadmapAssembler.assemble(

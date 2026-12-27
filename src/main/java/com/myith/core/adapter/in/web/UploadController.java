@@ -12,6 +12,7 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -40,7 +41,9 @@ public class UploadController {
                     3. fileKey를 POST /api/roadmaps의 experiences[].fileKey 필드에 담아 로드맵 생성을 호출합니다.
                     서버는 파일 본문을 직접 받지 않습니다.
 
-                    허용 타입: application/pdf, image/png, image/jpeg. 파일 크기 상한 10MB.
+                    PDF, PNG, JPEG, ZIP, TAR.GZ를 허용합니다. 파일 크기(sizeBytes)를 함께 보내면
+                    설정한 크기 상한(기본 10 MiB)을 확인하고 해당 길이를 서명에 포함합니다.
+                    파일 키는 계정별로 발급합니다. 이전 형식의 키는 재업로드가 필요합니다.
                     Presigned URL의 유효 시간은 expiresIn(초)입니다. 만료 전에 PUT 업로드를 완료하세요."""
     )
     @ApiResponses({
@@ -50,7 +53,7 @@ public class UploadController {
                                     {
                                       "data": {
                                         "uploadUrl": "https://myith-uploads.s3.ap-northeast-2.amazonaws.com/...",
-                                        "fileKey": "portfolio/usr_01J3ABC/9f2c1d.pdf",
+                                        "fileKey": "uploads/12/97009589-330d-44c2-8a73-94ccf814b577/portfolio.pdf",
                                         "expiresIn": 900
                                       }
                                     }"""))),
@@ -67,8 +70,9 @@ public class UploadController {
     })
     @PostMapping("/presign")
     public ResponseEntity<ApiResponse<PresignResponse>> presign(
-            @Valid @RequestBody PresignRequest request) {
-        FileStoragePort.PresignResult result = uploadService.presign(request.fileName(), request.contentType());
+            @AuthenticationPrincipal Long userId, @Valid @RequestBody PresignRequest request) {
+        FileStoragePort.PresignResult result = uploadService.presign(
+                userId, request.fileName(), request.contentType(), request.sizeBytes());
         return ResponseEntity.ok(ApiResponse.of(new PresignResponse(
                 result.uploadUrl(), result.fileKey(), result.expiresIn())));
     }
@@ -77,9 +81,11 @@ public class UploadController {
     record PresignRequest(
             @Schema(description = "업로드할 파일 이름입니다. 확장자를 포함해야 합니다.", example = "portfolio.pdf")
             @NotBlank String fileName,
-            @Schema(description = "MIME 타입입니다. application/pdf, image/png, image/jpeg만 허용됩니다. 그 외 타입은 400(UNSUPPORTED_FILE_TYPE) 오류가 반환됩니다.",
-                    example = "application/pdf", allowableValues = {"application/pdf", "image/png", "image/jpeg"})
-            @NotBlank String contentType
+            @Schema(description = "확장자에 맞는 MIME 타입입니다. 그 외 타입은 400(UNSUPPORTED_FILE_TYPE) 오류가 반환됩니다.",
+                    example = "application/pdf", allowableValues = {"application/pdf", "image/png", "image/jpeg", "application/zip", "application/gzip"})
+            @NotBlank String contentType,
+            @Schema(description = "파일 크기(바이트)입니다. 제공하면 업로드 서명에 길이를 포함합니다.", example = "2048")
+            Long sizeBytes
     ) {}
 
     @Schema(name = "PresignResponse")
@@ -87,7 +93,7 @@ public class UploadController {
             @Schema(description = "S3에 파일을 PUT 업로드할 Presigned URL입니다. Authorization 헤더 없이 직접 요청하세요.",
                     example = "https://myith-uploads.s3.ap-northeast-2.amazonaws.com/...")
             String uploadUrl,
-            @Schema(description = "로드맵 생성 시 experiences[].fileKey 필드에 전달할 파일 키입니다. 안전하게 보관하세요.", example = "portfolio/usr_01J3ABC/9f2c1d.pdf")
+            @Schema(description = "로드맵 생성 시 experiences[].fileKey 필드에 전달할 파일 키입니다. 안전하게 보관하세요.", example = "uploads/12/97009589-330d-44c2-8a73-94ccf814b577/portfolio.pdf")
             String fileKey,
             @Schema(description = "uploadUrl의 만료 시간(초)입니다. 이 시간 안에 S3 PUT 업로드를 완료해야 합니다.", example = "900")
             int expiresIn

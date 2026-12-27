@@ -8,7 +8,6 @@ import software.amazon.awssdk.services.s3.presigner.model.PutObjectPresignReques
 import software.amazon.awssdk.services.s3.model.PutObjectRequest;
 
 import java.time.Duration;
-import java.util.UUID;
 
 @Component
 public class S3FileStorageAdapter implements FileStoragePort {
@@ -26,13 +25,12 @@ public class S3FileStorageAdapter implements FileStoragePort {
     }
 
     @Override
-    public PresignResult generatePresignedUploadUrl(String fileName, String contentType) {
-        String fileKey = "uploads/" + UUID.randomUUID() + "/" + fileName;
-
+    public PresignResult generatePresignedUploadUrl(String fileKey, String contentType, Long sizeBytes) {
         PutObjectRequest objectRequest = PutObjectRequest.builder()
                 .bucket(bucket)
                 .key(fileKey)
                 .contentType(contentType)
+                .contentLength(sizeBytes)
                 .build();
 
         PutObjectPresignRequest presignRequest = PutObjectPresignRequest.builder()

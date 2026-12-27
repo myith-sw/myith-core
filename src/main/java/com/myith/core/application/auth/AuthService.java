@@ -40,14 +40,8 @@ public class AuthService {
     }
 
     public TokenResult refresh(String refreshToken) {
-        if (!jwtProvider.validateToken(refreshToken)) {
-            throw new InvalidTokenException("Invalid refresh token");
-        }
-        if (!"refresh".equals(jwtProvider.getTokenType(refreshToken))) {
-            throw new InvalidTokenException("Not a refresh token");
-        }
-
-        Long userId = jwtProvider.getUserIdFromToken(refreshToken);
+        Long userId = jwtProvider.verifyUser(refreshToken, "refresh")
+                .orElseThrow(() -> new InvalidTokenException("Invalid refresh token"));
         userRepository.findById(userId)
                 .orElseThrow(() -> new InvalidTokenException("User not found"));
 

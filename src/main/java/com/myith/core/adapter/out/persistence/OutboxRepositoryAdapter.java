@@ -1,10 +1,12 @@
 package com.myith.core.adapter.out.persistence;
 
 import com.myith.core.application.port.OutboxRepository;
+import com.myith.core.common.PayloadLimit;
 import org.springframework.stereotype.Repository;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 
 @Repository
@@ -19,6 +21,7 @@ public class OutboxRepositoryAdapter implements OutboxRepository {
     @Override
     public void save(String aggregateType, String aggregateId, UUID eventId,
                      String eventType, String payloadJson) {
+        PayloadLimit.encode(payloadJson); // 저장 직전에 실제 UTF-8 길이를 확인한다.
         OutboxJpaEntity entity = OutboxJpaEntity.create(
                 aggregateType, aggregateId, eventId, eventType, payloadJson
         );
@@ -58,12 +61,13 @@ public class OutboxRepositoryAdapter implements OutboxRepository {
     }
 
     @Override
-    public boolean existsRecentEvent(String aggregateId, String eventType, Instant since) {
-        return jpaRepository.existsByAggregateIdAndEventTypeAndCreatedAtAfter(aggregateId, eventType, since);
+    public Set<String> recentAggregateIds(List<String> ids, String eventType, Instant since) {
+        return ids.isEmpty() ? Set.of() : jpaRepository.recentAggregateIds(ids, eventType, since);
     }
 
     @Override
-    public java.util.Optional<Instant> findCreatedAtByEventId(java.util.UUID eventId) {
-        return jpaRepository.findCreatedAtByEventId(eventId);
+    public java.util.Optional<EnhancementRequest> findOwnedEnhancement(java.util.UUID eventId, Long userId) {
+        return jpaRepository.findOwnedEnhancement(eventId, userId)
+                .map(row -> new EnhancementRequest(row.getCreatedAt(), row.getQuestId(), row.getRoadmapId()));
     }
 }

@@ -41,6 +41,11 @@ public class QuestRepositoryAdapter implements QuestRepository {
     }
 
     @Override
+    public Optional<Quest> findByIdForStarUpdate(Long id) {
+        return jpaRepository.findByIdForStarUpdate(id).map(QuestJpaEntity::toDomain);
+    }
+
+    @Override
     public List<Quest> findByRoadmapId(Long roadmapId) {
         return jpaRepository.findByRoadmapIdAndDeletedAtIsNull(roadmapId).stream()
                 .map(QuestJpaEntity::toDomain)

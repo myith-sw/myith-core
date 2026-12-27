@@ -10,6 +10,7 @@ public interface QuestRepository {
     Quest save(Quest quest);
     List<Quest> saveAll(List<Quest> quests);
     Optional<Quest> findById(Long id);
+    Optional<Quest> findByIdForStarUpdate(Long id);
     List<Quest> findByRoadmapId(Long roadmapId);
     void delete(Quest quest);
     void softDeleteByRoadmapIds(List<Long> roadmapIds);

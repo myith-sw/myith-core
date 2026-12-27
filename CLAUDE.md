@@ -216,10 +216,14 @@ email→'deleted_{id}@myith.local', google_id→null, nickname→'탈퇴한 사�
 
 인스턴스별 임시 큐(`core.sse.{instanceId}`, auto-delete, exclusive)로 Worker fanout exchange 구독. SSE 레지스트리에 해당 roadmapId 연결이 있으면 전달, 없으면 무시. 상태 변경 이벤트는 `processed_event`로 멱등 처리.
 
+진행률과 레거시 피드백은 DB 조회 없이 현재 인스턴스의 연결로 전달한다. 상태 변경 이벤트는 처리 ID를 먼저 선점한다. 완료 알림과 AI 보완 결과 캐시 반영은 커밋 이후에 수행한다.
+
 ## D-13. 비동기 조립: 즉시 경로 + 정합성 스케줄러(안전망)
 
 정상 경로: `CompetencyExtracted` 이벤트 수신 즉시 `assembleAndSnapshot()` 호출.
 ANALYZING 상태인 로드맵만 조립하고, 이미 READY/FAILED면 스킵(중복 방지).
+
+이벤트 선점과 조립은 한 트랜잭션에서 수행한다. 즉시 조립과 복구 모두 로드맵 행을 잠근 뒤 최신 상태를 확인한다. 복구는 후보 ID별로 트랜잭션을 분리하며, 잠금을 확보한 뒤에도 지연 기준에 해당하는지 확인한다.
 
 정합성 스케줄러는 Worker가 이벤트를 발행하지 못한 경우의 안전망이다.
 매 1분: `generation_state='ANALYZING'`이고 `updated_at < now()-180초`인 로드맵을 스캔.

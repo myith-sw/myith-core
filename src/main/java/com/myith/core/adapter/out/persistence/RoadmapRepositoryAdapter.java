@@ -49,11 +49,13 @@ public class RoadmapRepositoryAdapter implements RoadmapRepository {
     }
 
     @Override
-    public List<Roadmap> findStuckAnalyzing(Instant cutoff) {
-        return jpaRepository.findByGenerationStateAndUpdatedAtBefore("ANALYZING", cutoff)
-                .stream()
-                .map(RoadmapJpaEntity::toDomain)
-                .toList();
+    public List<Long> findStuckAnalyzingIds(Instant cutoff) {
+        return jpaRepository.findStuckAnalyzingIds(cutoff);
+    }
+
+    @Override
+    public Optional<Roadmap> findByIdForUpdate(Long id) {
+        return jpaRepository.findByIdForUpdate(id).map(RoadmapJpaEntity::toDomain);
     }
 
     @Override

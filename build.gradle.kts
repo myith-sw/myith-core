@@ -65,6 +65,16 @@ tasks.withType<Test> {
     useJUnitPlatform()
 }
 
+// Worker의 로컬 검사 스크립트가 만든 임시 브로커에만 연결한다.
+tasks.register<JavaExec>("checkWorkerDelivery") {
+    group = "verification"
+    description = "Check Core and Worker delivery on a temporary loopback broker"
+    dependsOn("testClasses")
+    classpath = sourceSets["test"].runtimeClasspath
+    mainClass.set("com.myith.core.adapter.in.messaging.WorkerDeliveryCheck")
+    args(providers.gradleProperty("testBrokerPort").orElse("").get())
+}
+
 openApi {
     apiDocsUrl.set("http://localhost:8080/v3/api-docs.yaml")
     outputDir.set(file("$rootDir/docs"))

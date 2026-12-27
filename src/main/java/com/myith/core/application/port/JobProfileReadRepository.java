@@ -1,8 +1,12 @@
 package com.myith.core.application.port;
 
+import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 public interface JobProfileReadRepository {
+
+    Map<String, String> findLatestAxes(List<String> jobCodes);
 
     Optional<JobProfileData> findLatestByJobCode(String jobCode);
 
